@@ -70,6 +70,7 @@ export const core = {
         deletedIds: [],
         advent: {},
         adventPool: [],
+        santaLlucia: null,
         budgets: {},
         lastYear: {},
         pins: {},
@@ -606,11 +607,16 @@ export const core = {
             }
         });
 
+        const mergedSantaLlucia = (core.views.santallucia && typeof core.views.santallucia.mergeData === 'function')
+            ? core.views.santallucia.mergeData(remote.santaLlucia, local.santaLlucia, mergedDeleted)
+            : (local.santaLlucia || remote.santaLlucia || null);
+
         return {
             gifts: Array.from(giftsMap.values()),
             deletedIds: Array.from(mergedDeleted),
             advent: mergedAdvent,
             adventPool: Array.from(poolMap.values()),
+            santaLlucia: mergedSantaLlucia,
             budgets: preferLocalBudgets ? Object.assign({}, local.budgets || {}) : Object.assign({}, remote.budgets || {}, local.budgets || {}),
             lastYear: preferLocalBudgets ? Object.assign({}, local.lastYear || {}) : Object.assign({}, remote.lastYear || {}, local.lastYear || {}),
             pins: Object.assign({}, remote.pins || {}, local.pins || {}),
@@ -1102,7 +1108,8 @@ const recipsBox = document.getElementById('gRecipientsContainer');
 
         if (core.isGithubConfigured()) {
             const ok = await core.pullFromGithub(false);
-            const hasLocalContent = core.data.gifts.length > 0 || Object.keys(core.data.advent || {}).length > 0 || (core.data.adventPool || []).length > 0;
+            const hasSlContent = Boolean(core.views.santallucia && typeof core.views.santallucia.hasContent === 'function' && core.views.santallucia.hasContent());
+            const hasLocalContent = core.data.gifts.length > 0 || Object.keys(core.data.advent || {}).length > 0 || (core.data.adventPool || []).length > 0 || hasSlContent;
             if (ok && core.ghSha === null && hasLocalContent) await core.pushToGithub();
             core.startPolling();
         } else {
@@ -1364,7 +1371,7 @@ switchMainView: (view) => {
             }
         });
 
-        const wideViews = ['gifts', 'expenses', 'advent'];
+        const wideViews = ['gifts', 'expenses', 'advent', 'santallucia'];
         const mainCont = document.getElementById('mainContainer');
         mainCont.classList.toggle('wide-view', wideViews.includes(view));
         if (view !== 'gifts' && view !== 'expenses') mainCont.classList.remove('kanban-wide');
@@ -1514,6 +1521,9 @@ switchMainView: (view) => {
         if (modalId === 'adventModal' && core.views.advent && typeof core.views.advent.handleBackdrop === 'function') {
             core.views.advent.handleBackdrop();
         }
+        if (modalId === 'slModal' && core.views.santallucia && typeof core.views.santallucia.handleBackdrop === 'function') {
+            core.views.santallucia.handleBackdrop();
+        }
     },
 
     setupKeyboardShortcuts: () => {
@@ -1534,6 +1544,7 @@ switchMainView: (view) => {
                 e.preventDefault();
                 if (openModalId === 'giftModal') core.saveGift();
                 else if (openModalId === 'adventModal' && core.views.advent) core.views.advent.saveModal();
+                else if (openModalId === 'slModal' && core.views.santallucia && typeof core.views.santallucia.saveModal === 'function') core.views.santallucia.saveModal();
                 else if (openModalId === 'budgetsModal') {
                     if (core.activeBudgetTab === 'limits') core.saveBudgets(true);
                     else if (core.activeBudgetTab === 'lastYear') core.saveLastYear(true);
@@ -1861,6 +1872,16 @@ switchMainView: (view) => {
             });
         }
 
+        // 2b) Integrar Dinar de Santa Llúcia (cost net assumit pels amfitrions)
+        const slCat = "🍲 Dinar de Santa Llúcia";
+        const slNode = blocks.expenses.childrenMap.get(slCat);
+        if (slNode && core.views.santallucia && typeof core.views.santallucia.getEconomicSummary === 'function') {
+            const slEcon = core.views.santallucia.getEconomicSummary();
+            slNode.spent += (slEcon.spent || 0);
+            slNode.planned += (slEcon.planned || 0);
+            (slEcon.items || []).forEach(it => slNode.items.push(it));
+        }
+
         // 3) Agregar subtotals per bloc i globals
         const blockOrder = ['casa', 'dir1', 'dir2', 'ext1', 'ext2', 'expenses', 'altres'];
         const totals = {
@@ -1966,6 +1987,11 @@ switchMainView: (view) => {
         } else if (kind === 'adventPool') {
             core.switchMainView('advent');
             if (core.views.advent) core.views.advent.openPoolModal(id);
+        } else if (kind === 'santaLlucia') {
+            core.switchMainView('santallucia');
+            if (core.views.santallucia && typeof core.views.santallucia.openFromEcon === 'function') {
+                core.views.santallucia.openFromEcon(id);
+            }
         }
     },
 
