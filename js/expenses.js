@@ -59,6 +59,13 @@ export const expensesView = {
         return { spent, planned, count };
     },
 
+    getSantaLluciaTotals: () => {
+        if (core.views.santallucia && typeof core.views.santallucia.getEconomicSummary === 'function') {
+            return core.views.santallucia.getEconomicSummary();
+        }
+        return { spent: 0, planned: 0, count: 0, hasModuleData: false };
+    },
+
     /* --- [2] MUNTATGE DE LA VISTA, FILTRES I CANVI DE MODE --- */
     mount: () => {
         const sec = document.getElementById(expensesView.sectionId);
@@ -186,17 +193,33 @@ export const expensesView = {
         const summaryEl = document.getElementById('expensesSummaryCard');
         if (!summaryEl) return;
 
-        let spent = 0;
-        let planned = 0;
+        let manualSpent = 0;
+        let manualPlanned = 0;
         items.forEach(g => {
             const p = expensesView.getItemPrice(g);
-            if (expensesView.isPlannedState(g.state)) planned += p;
-            else spent += p;
+            if (expensesView.isPlannedState(g.state)) manualPlanned += p;
+            else manualSpent += p;
         });
 
+        const search = (document.getElementById('expenseSearchInput')?.value || '').trim();
+        const includeModules = !search && expensesView.selectedState === 'all';
+
         const advTotals = expensesView.getAdventTotals();
-        const showAdventNote = (expensesView.selectedCat === 'all' || expensesView.selectedCat === "🗓️ Calendari d'Advent")
-            && (advTotals.spent > 0 || advTotals.planned > 0);
+        const slTotals = expensesView.getSantaLluciaTotals();
+
+        const incAdvent = includeModules && (expensesView.selectedCat === 'all' || expensesView.selectedCat === "🗓️ Calendari d'Advent");
+        const incSl = includeModules && (expensesView.selectedCat === 'all' || expensesView.selectedCat === "🍲 Dinar de Santa Llúcia");
+
+        const totalSpent = manualSpent + (incAdvent ? advTotals.spent : 0) + (incSl ? slTotals.spent : 0);
+        const totalPlanned = manualPlanned + (incAdvent ? advTotals.planned : 0) + (incSl ? slTotals.planned : 0);
+
+        const moduleNotes = [];
+        if (incAdvent && (advTotals.spent > 0 || advTotals.planned > 0)) {
+            moduleNotes.push(`🕯️ <b>Advent:</b> ${core.formatMoney(advTotals.spent)} gastats${advTotals.planned > 0 ? ` (+${core.formatMoney(advTotals.planned)} previstos)` : ''}`);
+        }
+        if (incSl && (slTotals.spent > 0 || slTotals.planned > 0)) {
+            moduleNotes.push(`🍲 <b>Santa Llúcia (net):</b> ${core.formatMoney(slTotals.spent)} gastats${slTotals.planned > 0 ? ` (+${core.formatMoney(slTotals.planned)} previstos)` : ''}`);
+        }
 
         summaryEl.innerHTML = `
             <div class="advent-summary-top">
@@ -204,15 +227,11 @@ export const expensesView = {
                 <button type="button" class="expenses-add-btn" onclick="app.openModalForTarget('expenseCat', ${expensesView.selectedCat !== 'all' ? `'${expensesView.selectedCat.replace(/'/g, "\\'")}'` : 'null'})">+ Nova despesa</button>
             </div>
             <div class="advent-stats-row">
-                <span class="advent-stat-chip" style="background:#d4efdf; color:#1e8449;">💰 Gastat: ${core.formatMoney(spent)}</span>
-                <span class="advent-stat-chip" style="background:#fdebd0; color:#b9770e;">⏳ Previst: ${core.formatMoney(planned)}</span>
-                <span class="advent-stat-chip">${items.length} ${items.length === 1 ? 'partida' : 'partides'}</span>
+                <span class="advent-stat-chip" style="background:#d4efdf; color:#1e8449;">💰 Gastat: ${core.formatMoney(totalSpent)}</span>
+                <span class="advent-stat-chip" style="background:#fdebd0; color:#b9770e;">⏳ Previst: ${core.formatMoney(totalPlanned)}</span>
+                <span class="advent-stat-chip">${items.length} ${items.length === 1 ? 'partida manual' : 'partides manuals'}</span>
             </div>
-            ${showAdventNote ? `
-                <div class="sl-banner-note">
-                    🕯️ <b>Calendari d'Advent</b> es gestiona a la seva pestanya i suma al pressupost: <b>${core.formatMoney(advTotals.spent)}</b> gastats${advTotals.planned > 0 ? ` (+${core.formatMoney(advTotals.planned)} previstos)` : ''}.
-                </div>
-            ` : ''}
+            ${moduleNotes.length > 0 ? `<div class="sl-banner-note">${moduleNotes.join(' · ')}</div>` : ''}
         `;
     },
 
@@ -270,12 +289,22 @@ export const expensesView = {
             });
 
             const isAdventCat = (cat === "🗓️ Calendari d'Advent");
+            const isSlCat = (cat === "🍲 Dinar de Santa Llúcia");
             const advInfo = isAdventCat ? expensesView.getAdventTotals() : null;
-            const totalSpentDisplay = isAdventCat ? catSpent + advInfo.spent : catSpent;
-            const totalPlannedDisplay = isAdventCat ? catPlanned + advInfo.planned : catPlanned;
+            const slInfo = isSlCat ? expensesView.getSantaLluciaTotals() : null;
+
+            const totalSpentDisplay = isAdventCat
+                ? catSpent + advInfo.spent
+                : (isSlCat ? catSpent + slInfo.spent : catSpent);
+            const totalPlannedDisplay = isAdventCat
+                ? catPlanned + advInfo.planned
+                : (isSlCat ? catPlanned + slInfo.planned : catPlanned);
+
+            const hasModuleActivity = (isAdventCat && (advInfo.count > 0 || advInfo.spent > 0 || advInfo.planned > 0))
+                || (isSlCat && (slInfo.hasModuleData || slInfo.spent > 0 || slInfo.planned > 0));
 
             const section = document.createElement('div');
-            section.className = `expense-cat-section ${catItems.length === 0 ? 'is-empty' : ''}`;
+            section.className = `expense-cat-section ${(catItems.length === 0 && !hasModuleActivity) ? 'is-empty' : ''}`;
 
             const safeCatArg = `'${cat.replace(/'/g, "\\'")}'`;
             section.innerHTML = `
@@ -293,23 +322,37 @@ export const expensesView = {
             `;
 
             const body = section.querySelector('.expense-cat-body');
-            if (isAdventCat && advInfo && advInfo.count > 0) {
+            if (isAdventCat) {
                 const advBox = document.createElement('div');
-                advBox.className = 'expense-advent-link-box';
+                advBox.className = 'expense-module-link-box is-advent';
+                const desc = advInfo.count > 0
+                    ? `🕯️ <b>${advInfo.count}</b> ${advInfo.count === 1 ? 'entrada' : 'entrades'} al Calendari d'Advent`
+                    : `🕯️ Es gestiona des de la pestanya d'Advent`;
                 advBox.innerHTML = `
-                    <span>🕯️ ${advInfo.count} partides al Calendari d'Advent (${core.formatMoney(advInfo.spent)} gastats)</span>
-                    <button type="button" class="preset-btn" onclick="app.switchMainView('advent')">Obrir Advent →</button>
+                    <div class="expense-module-link-text">${desc}</div>
+                    <button type="button" class="expense-module-link-btn" onclick="app.switchMainView('advent')">Obrir Advent →</button>
                 `;
                 body.appendChild(advBox);
+            } else if (isSlCat) {
+                const slBox = document.createElement('div');
+                slBox.className = 'expense-module-link-box is-santallucia';
+                const desc = slInfo.hasModuleData
+                    ? `🍲 Escandall, tiquets i comensals gestionats a <b>Sta. Llúcia</b>`
+                    : `🍲 Planifica assistents, compres, parament i tiquets a <b>Sta. Llúcia</b>`;
+                slBox.innerHTML = `
+                    <div class="expense-module-link-text">${desc}</div>
+                    <button type="button" class="expense-module-link-btn" onclick="app.switchMainView('santallucia')">Obrir Sta. Llúcia →</button>
+                `;
+                body.appendChild(slBox);
             }
 
             if (catItems.length === 0) {
-                const emptyEl = document.createElement('div');
-                emptyEl.className = 'person-empty-msg';
-                emptyEl.innerText = isAdventCat
-                    ? "Cap despesa manual aquí (les d'Advent es gestionen al calendari)"
-                    : "Cap despesa en aquesta categoria";
-                body.appendChild(emptyEl);
+                if (!isAdventCat && !isSlCat) {
+                    const emptyEl = document.createElement('div');
+                    emptyEl.className = 'person-empty-msg';
+                    emptyEl.innerText = "Cap despesa en aquesta categoria";
+                    body.appendChild(emptyEl);
+                }
             } else {
                 catItems.forEach(g => {
                     body.appendChild(expensesView.makeExpenseCard(g, { hideExpenseCat: true }));
