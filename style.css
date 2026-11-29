@@ -3393,3 +3393,131 @@ header {
     font-size: 0.85em !important;
     background: #ffffff;
 }
+
+/* ==========================================================================
+ * V9.3: NAVEGADOR DEL MODAL, HISTÒRIC D'ASSISTENTS (2015+) I RÀNQUING
+ * ========================================================================== */
+
+/* 1. Navegador ‹ X / N › integrat a la capçalera del modal */
+.sl-modal-card .gift-modal-header h2 {
+    min-width: 0;
+    overflow-wrap: anywhere;
+    font-size: 1.05em;
+}
+
+.sl-modal-header-right {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    flex-shrink: 0;
+}
+
+.sl-modal-nav {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    background: #f5f1e8;
+    border: 1px solid #dfd7c7;
+    padding: 3px 5px;
+    border-radius: 18px;
+}
+
+.sl-nav-arrow-btn {
+    width: 28px;
+    height: 28px;
+    margin: 0;
+    padding: 0;
+    border-radius: 50%;
+    background: #ffffff;
+    color: var(--c-green-dark);
+    border: 1px solid #d5cfc2;
+    font-size: 1.15em;
+    font-weight: 800;
+    line-height: 1;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+}
+.sl-nav-arrow-btn:hover:not(:disabled) {
+    background: var(--c-green);
+    color: #ffffff;
+    border-color: var(--c-green-dark);
+}
+.sl-nav-arrow-btn:disabled {
+    opacity: 0.35;
+    cursor: default;
+}
+
+.sl-nav-pos {
+    font-size: 0.76em;
+    font-weight: 800;
+    color: #4a443a;
+    padding: 0 5px;
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+}
+
+/* 2. Píndoles, insígnies d'edicions i grup d'Arxiu Històric a Assistents */
+.sl-guest-pills {
+    display: inline-flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 5px;
+}
+
+.sl-mini-tag.full-ed {
+    background: #fef5d4;
+    color: #8a6200;
+    border: 1px solid #f2d479;
+    font-weight: 800;
+}
+.sl-mini-tag.ed-cnt {
+    background: #eef6f0;
+    color: #195c35;
+    border: 1px solid #c3e2cc;
+    font-weight: 700;
+}
+.sl-mini-tag.debut {
+    background: #e8f8f5;
+    color: #0e6251;
+    border: 1px solid #a3e4d7;
+    font-weight: 700;
+}
+
+.sl-archived-group {
+    margin-top: 10px;
+    padding-top: 6px;
+    border-top: 1px dashed #d5cfc2;
+}
+
+.sl-guest-row.st-archived {
+    border-left-color: #8e7cc3;
+    background: #f8f6fc;
+    opacity: 0.86;
+}
+.sl-status-select.st-archived {
+    color: #5b4b8a;
+    background: #f8f6fc;
+}
+
+/* 3. Selector de xips d'anys celebrats dins la fitxa de l'assistent */
+.sl-years-box {
+    margin-top: 14px;
+    padding: 10px 12px;
+    border-radius: 10px;
+    background: #faf8f4;
+    border: 1px solid #dfd7c7;
+}
+
+.sl-years-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+
+#slShareStoreTextarea {
+    border: 1px solid #d5cfc2;
+    resize: vertical;
+}
