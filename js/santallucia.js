@@ -1,15 +1,18 @@
 /* ==========================================================================
- * NADAL TRACKER - JS/SANTALLUCIA.JS (Índex de blocs)
+ * NADAL TRACKER - JS/SANTALLUCIA.JS (Índex de blocs - v9.3)
  * [1] Constants de domini, estat local de UI i inicialització de dades
  * [2] Sincronització multi-dispositiu (mergeData) i pont econòmic amb Core
- * [3] Motors de càlcul (Assistents, Escalat, Logística, Escandall i Alertes)
- * [4] Muntatge del DOM, capçalera d'edició i navegació PC (3 col.) / Mòbil
+ * [3] Motors de càlcul (Assistents, Històric, Escalat, Logística, Escandall)
+ * [4] Muntatge del DOM, dreceres de teclat i navegació PC (3 col.) / Mòbil
  * [5] Renderitzat dels 4 submòduls (Assistents, Compres, Logística, Despeses)
  * [6] Accions ràpides inline (1 clic, Mode Balanç, préstecs i repartiment)
- * [7] Modal dinàmic (#slModal) — CRUD complet i Importació/Exportació JSON
+ * [7] Modal dinàmic (#slModal), navegador ‹ X/N ›, WhatsApp botiga i Estadístiques
+ * [8] Exportació nativa multipestanya a Google Sheets (.xlsx) i JSON
  * ========================================================================== */
 
 import { core, ALL_MODAL_IDS } from './core.js';
+
+const FIRST_HISTORICAL_YEAR = 2015;
 
 const PROFILE_META = {
     ADULT: { label: 'Adult', short: 'Ad.', icon: '👤' },
@@ -18,10 +21,11 @@ const PROFILE_META = {
 };
 
 const ATTENDANCE_META = {
-    CONFIRMED: { label: 'Confirmat', icon: '✅', cls: 'st-confirmed' },
-    DESSERT_COFFEE_ONLY: { label: 'Només postres/cafè', icon: '☕', cls: 'st-dessert' },
-    PENDING: { label: 'Pendent', icon: '⏳', cls: 'st-pending' },
-    NOT_ATTENDING: { label: 'No ve', icon: '❌', cls: 'st-no' }
+    CONFIRMED: { label: 'Confirmat', short: 'Confirmat', icon: '✅', cls: 'st-confirmed' },
+    DESSERT_COFFEE_ONLY: { label: 'Només postres/cafè', short: 'Postres', icon: '☕', cls: 'st-dessert' },
+    PENDING: { label: 'Pendent', short: 'Pendent', icon: '⏳', cls: 'st-pending' },
+    NOT_ATTENDING: { label: 'No ve enguany', short: 'No ve', icon: '❌', cls: 'st-no' },
+    HISTORICAL_ONLY: { label: 'Només històric (Arxivat)', short: 'Arxivat', icon: '🏛️', cls: 'st-archived' }
 };
 
 const STORE_PROCUREMENT_META = {
@@ -87,6 +91,7 @@ export const santaLluciaView = {
     mobileTab: 'guests', // 'guests' | 'shopping' | 'logistics' | 'expenses'
     guestNotesOnly: false,
     showNotAttending: false,
+    showArchivedGuests: false,
 
     shopGroup: 'store', // 'store' | 'category' | 'status'
     shopFiltersOpen: false,
@@ -97,6 +102,7 @@ export const santaLluciaView = {
     balanceMode: false,
 
     modalCtx: null,
+    _keyBound: false,
 
     uid: (prefix) => `sl_${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
 
@@ -113,6 +119,25 @@ export const santaLluciaView = {
         return val.toLocaleString('ca-ES', { maximumFractionDigits: 3 });
     },
 
+    buildDefaultPastYears: (edYear) => {
+        const target = Number(edYear) || core.getChristmasYear();
+        const out = [];
+        for (let y = FIRST_HISTORICAL_YEAR; y < target; y++) out.push(y);
+        return out;
+    },
+
+    normalizeYearsList: (arr, maxExclusive = null) => {
+        if (!Array.isArray(arr)) return [];
+        const set = new Set();
+        arr.forEach(v => {
+            const y = parseInt(v, 10);
+            if (Number.isFinite(y) && y >= 1990 && (maxExclusive === null || y < maxExclusive)) {
+                set.add(y);
+            }
+        });
+        return Array.from(set).sort((a, b) => a - b);
+    },
+
     createEmptyData: () => {
         const year = core.getChristmasYear();
         return {
@@ -121,6 +146,7 @@ export const santaLluciaView = {
                 year,
                 eventDate: '',
                 defaultReferenceYear: 2024,
+                pastYears: santaLluciaView.buildDefaultPastYears(year),
                 isCostSplitEnabled: false,
                 hostAssumedAmount: null,
                 manualQuotaPerGuest: null,
@@ -140,6 +166,13 @@ export const santaLluciaView = {
         const base = santaLluciaView.createEmptyData();
         if (!raw || typeof raw !== 'object') return base;
 
+        const mergedEdition = Object.assign({}, base.edition, raw.edition || {});
+        const edYear = Number(mergedEdition.year) || core.getChristmasYear();
+        mergedEdition.year = edYear;
+        mergedEdition.pastYears = Array.isArray(raw.edition?.pastYears) && raw.edition.pastYears.length > 0
+            ? santaLluciaView.normalizeYearsList(raw.edition.pastYears, edYear)
+            : santaLluciaView.buildDefaultPastYears(edYear);
+
         const histMap = {};
         if (Array.isArray(raw.historicalEditions)) {
             raw.historicalEditions.forEach(h => {
@@ -153,6 +186,20 @@ export const santaLluciaView = {
                 }
             });
         }
+
+        const normGuests = Array.isArray(raw.guests) ? raw.guests.map((g, i) => Object.assign({
+            profileType: 'ADULT',
+            attendanceStatus: 'PENDING',
+            isHost: false,
+            notes: '',
+            isExemptFromSplit: false,
+            paymentStatus: 'N_A',
+            paidAmount: null,
+            sortOrder: i,
+            attendedYears: []
+        }, g, {
+            attendedYears: santaLluciaView.normalizeYearsList(g?.attendedYears, edYear)
+        })) : [];
 
         const normItems = Array.isArray(raw.items) ? raw.items.map(it => Object.assign({
             category: 'ALTRES',
@@ -188,9 +235,9 @@ export const santaLluciaView = {
         })) : [];
 
         return {
-            edition: Object.assign({}, base.edition, raw.edition || {}),
+            edition: mergedEdition,
             historicalEditions: histMap,
-            guests: Array.isArray(raw.guests) ? raw.guests : [],
+            guests: normGuests,
             stores: Array.isArray(raw.stores) ? raw.stores : [],
             items: normItems,
             logistics: normLogistics,
@@ -368,7 +415,7 @@ export const santaLluciaView = {
         santaLluciaView.setActiveTab('expenses');
     },
 
-    /* --- [3] MOTORS DE CÀLCUL (ASSISTENTS, ESCALAT, LOGÍSTICA, ESCANDALL) --- */
+    /* --- [3] MOTORS DE CÀLCUL (ASSISTENTS, HISTÒRIC, ESCALAT, LOGÍSTICA, ESCANDALL) --- */
     computeGuestCounters: (sl) => {
         const guests = sl.guests || [];
         let confirmedAdults = 0;
@@ -377,10 +424,21 @@ export const santaLluciaView = {
         let dessertCoffeeCount = 0;
         let pendingCount = 0;
         let notAttendingCount = 0;
+        let archivedCount = 0;
         let notesCount = 0;
+        let hasAnyHistoryData = false;
 
         guests.forEach(g => {
-            if (g.notes && g.notes.trim() && g.attendanceStatus !== 'NOT_ATTENDING') notesCount++;
+            if (Array.isArray(g.attendedYears) && g.attendedYears.length > 0) {
+                hasAnyHistoryData = true;
+            }
+            if (g.attendanceStatus === 'HISTORICAL_ONLY') {
+                archivedCount++;
+                return;
+            }
+            if (g.notes && g.notes.trim() && g.attendanceStatus !== 'NOT_ATTENDING') {
+                notesCount++;
+            }
             if (g.attendanceStatus === 'CONFIRMED') {
                 if (g.profileType === 'ADULT') confirmedAdults++;
                 else if (g.profileType === 'CHILD') confirmedChildren++;
@@ -402,8 +460,76 @@ export const santaLluciaView = {
             dessertCoffeeCount,
             pendingCount,
             notAttendingCount,
+            archivedCount,
             notesCount,
+            hasAnyHistoryData,
             totalGuests: guests.length
+        };
+    },
+
+    computeGuestHistoryStats: (g, sl, hasAnyHistoryData = true) => {
+        const currentYear = Number(sl.edition.year) || core.getChristmasYear();
+        const pastYears = santaLluciaView.normalizeYearsList(sl.edition.pastYears, currentYear);
+        const pastSet = new Set((g.attendedYears || []).map(Number).filter(y => pastYears.includes(y)));
+
+        const attendsCurrent = g.attendanceStatus === 'CONFIRMED' || g.attendanceStatus === 'DESSERT_COFFEE_ONLY';
+        const pastCount = pastSet.size;
+        const totalEditions = pastCount + (attendsCurrent ? 1 : 0);
+        const totalPossibleWithCurrent = pastYears.length + 1;
+
+        const allYearsTimeline = [...pastYears, currentYear];
+        const attendedSetAll = new Set(pastSet);
+        if (attendsCurrent) attendedSetAll.add(currentYear);
+
+        let maxStreak = 0;
+        let run = 0;
+        let firstYear = null;
+        let lastYear = null;
+        allYearsTimeline.forEach(y => {
+            if (attendedSetAll.has(y)) {
+                run++;
+                if (run > maxStreak) maxStreak = run;
+                if (firstYear === null) firstYear = y;
+                lastYear = y;
+            } else {
+                run = 0;
+            }
+        });
+
+        let currentStreak = 0;
+        const evalTimeline = attendsCurrent
+            ? allYearsTimeline
+            : (g.attendanceStatus === 'PENDING' ? pastYears : []);
+        for (let i = evalTimeline.length - 1; i >= 0; i--) {
+            if (attendedSetAll.has(evalTimeline[i])) currentStreak++;
+            else break;
+        }
+
+        const isFullHouse = totalPossibleWithCurrent > 1 && totalEditions === totalPossibleWithCurrent;
+        const isDebut = hasAnyHistoryData && pastCount === 0 && attendsCurrent;
+
+        let badgeHtml = '';
+        if (isFullHouse) {
+            badgeHtml = `<span class="sl-mini-tag full-ed" title="Ple absolut (${totalEditions}/${totalPossibleWithCurrent} edicions)">👑 Ple (${totalEditions})</span>`;
+        } else if (isDebut) {
+            badgeHtml = `<span class="sl-mini-tag debut" title="Primera edició enguany">🌱 Debut</span>`;
+        } else if (hasAnyHistoryData && totalEditions > 0 && (pastCount > 0 || g.attendanceStatus === 'HISTORICAL_ONLY')) {
+            badgeHtml = `<span class="sl-mini-tag ed-cnt" title="Ha participat en ${totalEditions} edicions">🏅 ${totalEditions} ed.</span>`;
+        }
+
+        return {
+            pastCount,
+            attendsCurrent,
+            totalEditions,
+            totalPossibleWithCurrent,
+            maxStreak,
+            currentStreak,
+            firstYear,
+            lastYear,
+            isFullHouse,
+            isDebut,
+            badgeHtml,
+            attendedSetAll
         };
     },
 
@@ -515,13 +641,34 @@ export const santaLluciaView = {
         const delegatedLabel = delegatedGuest
             ? delegatedGuest.name
             : (item.delegatedPersonName ? item.delegatedPersonName.trim() : '');
-        const delegatedNotAttending = Boolean(delegatedGuest && delegatedGuest.attendanceStatus === 'NOT_ATTENDING' && item.status !== 'SKIPPED');
+        const delegatedNotAttending = Boolean(
+            delegatedGuest
+            && (delegatedGuest.attendanceStatus === 'NOT_ATTENDING' || delegatedGuest.attendanceStatus === 'HISTORICAL_ONLY')
+            && item.status !== 'SKIPPED'
+        );
+
+        let histSummaryText = '';
+        if (displayHistRec) {
+            const hrParts = [];
+            if (displayHistRec.statusThatYear === 'SKIPPED') {
+                hrParts.push(`Ref. ${displayHistRec.year}: No demanat`);
+            } else {
+                const qTxt = displayHistRec.qtyRawText || (displayHistRec.qtyNumeric ? `${santaLluciaView.formatQtyNum(displayHistRec.qtyNumeric)} ${displayHistRec.qtyUnit || ''}`.trim() : '');
+                if (qTxt) hrParts.push(`Ref. ${displayHistRec.year}: ${qTxt}`);
+                const pVal = santaLluciaView.parseNum(displayHistRec.price);
+                if (pVal !== null && pVal > 0) hrParts.push(core.formatMoney(pVal));
+                else if (displayHistRec.wasIncludedInStoreTotal) hrParts.push('tiquet');
+            }
+            if (balanceHistNote) hrParts.push(`«${balanceHistNote}»`);
+            histSummaryText = hrParts.join(' · ');
+        }
 
         return {
             hasHistory,
             refQtyRec,
             displayHistRec,
             balanceHistNote,
+            histSummaryText,
             unit,
             suggestedQtyNumeric,
             suggestedLabel: suggestedQtyNumeric !== null ? `${santaLluciaView.formatQtyNum(suggestedQtyNumeric)}${unit ? ' ' + unit : ''}` : '',
@@ -561,34 +708,30 @@ export const santaLluciaView = {
 
         let statusKey = 'OK';
         let statusLabel = '🟢 Suficient';
+        let statusPlain = 'Suficient';
         let statusCls = 'tenim';
 
         if (!lg.isOwnedVerified) {
             statusKey = 'NEEDS_COUNT';
             statusLabel = '🔍 Falta comptar';
+            statusPlain = 'Falta comptar';
             statusCls = 'idea';
         } else if (netMissing > 0) {
             statusKey = 'NEEDS_ACTION';
             statusLabel = `🔴 En falten ${netMissing}`;
+            statusPlain = `En falten ${netMissing}`;
             statusCls = 'overdue';
         } else if (missingQty > 0 && netMissing === 0) {
             statusKey = 'COVERED_BY_LOAN';
             statusLabel = `🔵 Cobert (${coveredByLoans})`;
+            statusPlain = `Cobert (${coveredByLoans})`;
             statusCls = 'delivery';
         } else if (effectiveNeeded > 0 && (ownedQty - effectiveNeeded) <= 1) {
             statusKey = 'TIGHT';
             statusLabel = '🟡 Just';
+            statusPlain = 'Just';
             statusCls = 'decidit';
         }
-
-        const loanGuestAlerts = [];
-        activeLoans.forEach(ln => {
-            if (!ln.providerGuestId || ln.loanStatus === 'COLLECTED' || ln.loanStatus === 'RETURNED') return;
-            const g = (sl.guests || []).find(x => x.id === ln.providerGuestId);
-            if (g && g.attendanceStatus === 'NOT_ATTENDING') {
-                loanGuestAlerts.push({ guestName: g.name, itemName: lg.name, qty: ln.qty });
-            }
-        });
 
         return {
             neededAuto,
@@ -600,8 +743,8 @@ export const santaLluciaView = {
             netMissing,
             statusKey,
             statusLabel,
-            statusCls,
-            loanGuestAlerts
+            statusPlain,
+            statusCls
         };
     },
 
@@ -756,7 +899,6 @@ export const santaLluciaView = {
             });
         });
 
-        // Ítems orfes sense botiga vàlida
         items.filter(it => (!it.storeId || !storeMap.has(it.storeId)) && it.status !== 'SKIPPED').forEach(it => {
             const p = santaLluciaView.parseNum(it.actualPrice);
             if (p && p > 0) {
@@ -781,7 +923,6 @@ export const santaLluciaView = {
             ? Number((totalEstimatedCost / counters.confirmedAdults).toFixed(2))
             : null;
 
-        // Repartiment opcional post-dinar
         const isSplitEnabled = Boolean(edition.isCostSplitEnabled);
         const eligibleAdults = (sl.guests || []).filter(g =>
             g.profileType === 'ADULT'
@@ -847,31 +988,116 @@ export const santaLluciaView = {
     },
 
     computeDelegationAlerts: (sl) => {
-        const notAttendingMap = new Map();
+        const inactiveMap = new Map();
         (sl.guests || []).forEach(g => {
-            if (g.attendanceStatus === 'NOT_ATTENDING') notAttendingMap.set(g.id, g.name);
+            if (g.attendanceStatus === 'NOT_ATTENDING' || g.attendanceStatus === 'HISTORICAL_ONLY') {
+                inactiveMap.set(g.id, g.name);
+            }
         });
-        if (notAttendingMap.size === 0) return [];
+        if (inactiveMap.size === 0) return [];
 
         const alerts = [];
         (sl.items || []).forEach(it => {
             if (it.status === 'SKIPPED') return;
-            if (it.delegatedGuestId && notAttendingMap.has(it.delegatedGuestId)) {
-                alerts.push(`🛒 <b>${core.escapeHtml(notAttendingMap.get(it.delegatedGuestId))}</b> consta com a «No ve» però té delegat <b>${core.escapeHtml(it.name)}</b>.`);
+            if (it.delegatedGuestId && inactiveMap.has(it.delegatedGuestId)) {
+                alerts.push(`🛒 <b>${core.escapeHtml(inactiveMap.get(it.delegatedGuestId))}</b> no ve enguany però té delegat <b>${core.escapeHtml(it.name)}</b>.`);
             }
         });
         (sl.logistics || []).forEach(lg => {
             (lg.loans || []).forEach(ln => {
                 if (ln.loanStatus === 'CANCELLED' || ln.loanStatus === 'COLLECTED' || ln.loanStatus === 'RETURNED') return;
-                if (ln.providerGuestId && notAttendingMap.has(ln.providerGuestId)) {
-                    alerts.push(`🪑 <b>${core.escapeHtml(notAttendingMap.get(ln.providerGuestId))}</b> consta com a «No ve» però té assignat el préstec de <b>${core.escapeHtml(lg.name)} (${ln.qty})</b>.`);
+                if (ln.providerGuestId && inactiveMap.has(ln.providerGuestId)) {
+                    alerts.push(`🪑 <b>${core.escapeHtml(inactiveMap.get(ln.providerGuestId))}</b> no ve enguany però té assignat el préstec de <b>${core.escapeHtml(lg.name)} (${ln.qty})</b>.`);
                 }
             });
         });
         return alerts;
     },
 
-    /* --- [4] MUNTATGE DEL DOM, CAPÇALERA D'EDICIÓ I NAVEGACIÓ PC / MÒBIL --- */
+    /* --- Helpers d'ordre visible per al navegador ‹ X / N › del modal --- */
+    getSortedGuestsBase: (sl) => {
+        return (sl.guests || []).slice().sort((a, b) => {
+            if (Boolean(b.isHost) !== Boolean(a.isHost)) return b.isHost ? 1 : -1;
+            const pOrder = { ADULT: 1, CHILD: 2, BABY: 3 };
+            const pDiff = (pOrder[a.profileType] || 9) - (pOrder[b.profileType] || 9);
+            if (pDiff !== 0) return pDiff;
+            return (a.name || '').localeCompare(b.name || '', 'ca');
+        });
+    },
+
+    getVisibleGuestIds: (sl) => {
+        let guests = santaLluciaView.getSortedGuestsBase(sl);
+        if (santaLluciaView.guestNotesOnly) {
+            guests = guests.filter(g => g.notes && g.notes.trim());
+        }
+        const out = [];
+        guests.filter(g => g.attendanceStatus === 'CONFIRMED').forEach(g => out.push(g.id));
+        guests.filter(g => g.attendanceStatus === 'DESSERT_COFFEE_ONLY').forEach(g => out.push(g.id));
+        guests.filter(g => g.attendanceStatus === 'PENDING').forEach(g => out.push(g.id));
+        if (santaLluciaView.showNotAttending) {
+            guests.filter(g => g.attendanceStatus === 'NOT_ATTENDING').forEach(g => out.push(g.id));
+        }
+        if (santaLluciaView.showArchivedGuests) {
+            guests.filter(g => g.attendanceStatus === 'HISTORICAL_ONLY').forEach(g => out.push(g.id));
+        }
+        return out;
+    },
+
+    getFilteredEnrichedShoppingItems: (sl, counters) => {
+        const storeMap = new Map((sl.stores || []).map(s => [s.id, s]));
+        const q = santaLluciaView.shopSearch.trim().toLowerCase();
+
+        const enriched = (sl.items || []).map(item => ({
+            item,
+            store: storeMap.get(item.storeId) || null,
+            m: santaLluciaView.computeItemMetrics(item, sl, counters)
+        }));
+
+        return enriched.filter(({ item, store, m }) => {
+            if (santaLluciaView.balanceMode && item.status === 'SKIPPED') return false;
+            if (santaLluciaView.hideSkipped && item.status === 'SKIPPED') return false;
+            if (santaLluciaView.hideBought && (item.status === 'BOUGHT_RECEIVED' || item.status === 'ALREADY_HAVE')) return false;
+            if (santaLluciaView.onlyDelegated && !m.delegatedLabel) return false;
+
+            if (q) {
+                const hay = [
+                    item.name,
+                    store?.name || '',
+                    m.delegatedLabel,
+                    item.orderPickupNotes || '',
+                    item.postEventBalanceNotes || '',
+                    m.balanceHistNote
+                ].join(' ').toLowerCase();
+                if (!hay.includes(q)) return false;
+            }
+            return true;
+        });
+    },
+
+    getVisibleShoppingItemIds: (sl, counters) => {
+        const filtered = santaLluciaView.getFilteredEnrichedShoppingItems(sl, counters);
+        const ids = [];
+
+        if (santaLluciaView.shopGroup === 'store') {
+            (sl.stores || []).forEach(store => {
+                filtered.filter(x => x.item.storeId === store.id).forEach(x => ids.push(x.item.id));
+            });
+            filtered.filter(x => !x.store).forEach(x => ids.push(x.item.id));
+        } else if (santaLluciaView.shopGroup === 'category') {
+            ITEM_CATEGORIES_ORDER.forEach(catKey => {
+                filtered.filter(x => (x.item.category || 'ALTRES') === catKey).forEach(x => ids.push(x.item.id));
+            });
+        } else {
+            ITEM_STATUS_ORDER.forEach(stKey => {
+                filtered.filter(x => x.item.status === stKey).forEach(x => ids.push(x.item.id));
+            });
+        }
+        return ids;
+    },
+
+    getVisibleLogisticsIds: (sl) => (sl.logistics || []).map(lg => lg.id),
+
+    /* --- [4] MUNTATGE DEL DOM, DRECERES I NAVEGACIÓ PC / MÒBIL --- */
     mount: () => {
         const sec = document.getElementById(santaLluciaView.sectionId);
         if (sec) {
@@ -947,33 +1173,56 @@ export const santaLluciaView = {
             `;
         }
 
-        if (!document.getElementById('slModal')) {
-            const modalEl = document.createElement('div');
-            modalEl.id = 'slModal';
-            modalEl.className = 'modal modal-fullscreen-mobile';
-            modalEl.innerHTML = `
-                <div class="modal-content gift-modal-card sl-modal-card">
-                    <div class="gift-modal-header">
-                        <h2 id="slModalTitle">Santa Llúcia</h2>
+        const existingModal = document.getElementById('slModal');
+        if (existingModal) existingModal.remove();
+
+        const modalEl = document.createElement('div');
+        modalEl.id = 'slModal';
+        modalEl.className = 'modal modal-fullscreen-mobile';
+        modalEl.innerHTML = `
+            <div class="modal-content gift-modal-card sl-modal-card">
+                <div class="gift-modal-header">
+                    <h2 id="slModalTitle">Santa Llúcia</h2>
+                    <div class="sl-modal-header-right">
+                        <div id="slModalNav" class="sl-modal-nav hidden">
+                            <button type="button" id="slModalPrevBtn" class="sl-nav-arrow-btn" onclick="app.views.santallucia.navigateModal(-1)" title="Anterior (Alt + ←)">‹</button>
+                            <span id="slModalNavPos" class="sl-nav-pos">1 / 1</span>
+                            <button type="button" id="slModalNextBtn" class="sl-nav-arrow-btn" onclick="app.views.santallucia.navigateModal(1)" title="Següent (Alt + →)">›</button>
+                        </div>
                         <button type="button" class="modal-close-icon" onclick="app.closeModal('slModal')" aria-label="Tancar">✕</button>
                     </div>
-                    <div id="slModalBody" class="gift-modal-body"></div>
-                    <div class="gift-modal-footer">
-                        <div class="gift-footer-secondary">
-                            <button type="button" id="slModalDeleteBtn" class="danger-muted hidden" onclick="app.views.santallucia.deleteModalEntity()">🗑️ Eliminar</button>
-                        </div>
-                        <div class="gift-footer-primary">
-                            <button type="button" class="btn-cancel-subtle" onclick="app.closeModal('slModal')">Cancel·lar</button>
-                            <button type="button" id="slModalSaveBtn" class="btn-save-main" onclick="app.views.santallucia.saveModal()">Guardar</button>
-                        </div>
+                </div>
+                <div id="slModalBody" class="gift-modal-body"></div>
+                <div class="gift-modal-footer">
+                    <div class="gift-footer-secondary">
+                        <button type="button" id="slModalDeleteBtn" class="danger-muted hidden" onclick="app.views.santallucia.deleteModalEntity()">🗑️ Eliminar</button>
+                    </div>
+                    <div class="gift-footer-primary">
+                        <button type="button" id="slModalCancelBtn" class="btn-cancel-subtle" onclick="app.closeModal('slModal')">Cancel·lar</button>
+                        <button type="button" id="slModalSaveBtn" class="btn-save-main" onclick="app.views.santallucia.saveModal()">Guardar</button>
                     </div>
                 </div>
-            `;
-            document.body.appendChild(modalEl);
-        }
+            </div>
+        `;
+        document.body.appendChild(modalEl);
 
         if (!ALL_MODAL_IDS.includes('slModal')) {
             ALL_MODAL_IDS.push('slModal');
+        }
+
+        if (!santaLluciaView._keyBound) {
+            santaLluciaView._keyBound = true;
+            document.addEventListener('keydown', (e) => {
+                const mEl = document.getElementById('slModal');
+                if (!mEl || mEl.style.display !== 'block') return;
+                if (e.altKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
+                    const navList = santaLluciaView.modalCtx?.navList;
+                    if (Array.isArray(navList) && navList.length > 1) {
+                        e.preventDefault();
+                        santaLluciaView.navigateModal(e.key === 'ArrowLeft' ? -1 : 1);
+                    }
+                }
+            });
         }
     },
 
@@ -1094,7 +1343,10 @@ export const santaLluciaView = {
                     ${dateBadge}
                     <span class="econ-tag-pill">Base escalat: ${core.escapeHtml(ed.defaultReferenceYear || 2024)}</span>
                 </div>
-                <button type="button" class="sl-cfg-btn" onclick="app.views.santallucia.openEditionModal()" title="Configuració de l'edició i Importar/Exportar JSON">⚙️ Edició i Dades</button>
+                <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                    ${!isEmptyModule ? `<button type="button" class="sl-cfg-btn" onclick="app.views.santallucia.exportSpreadsheetXlsx()" title="Descarregar fitxer .xlsx multipestanya per a Google Sheets">📗 Sheets</button>` : ''}
+                    <button type="button" class="sl-cfg-btn" onclick="app.views.santallucia.openEditionModal()" title="Configuració de l'edició i exportació de dades">⚙️ Edició i Dades</button>
+                </div>
             </div>
             <div class="advent-stats-row">
                 <span class="advent-stat-chip" style="background:#d4efdf; color:#1e8449;">🍽️ A taula: ${counters.totalDiners} (${counters.confirmedAdults} ad. + ${counters.confirmedChildren} nens${babiesText})</span>
@@ -1109,19 +1361,12 @@ export const santaLluciaView = {
         `;
     },
 
-    /* --- 5.1. Submòdul Assistents --- */
+    /* --- 5.1. Submòdul Assistents + Històric --- */
     renderGuestsPanel: (sl, counters) => {
         const panel = document.getElementById('slColGuests');
         if (!panel) return;
 
-        let guests = (sl.guests || []).slice().sort((a, b) => {
-            if (Boolean(b.isHost) !== Boolean(a.isHost)) return b.isHost ? 1 : -1;
-            const pOrder = { ADULT: 1, CHILD: 2, BABY: 3 };
-            const pDiff = (pOrder[a.profileType] || 9) - (pOrder[b.profileType] || 9);
-            if (pDiff !== 0) return pDiff;
-            return (a.name || '').localeCompare(b.name || '', 'ca');
-        });
-
+        let guests = santaLluciaView.getSortedGuestsBase(sl);
         if (santaLluciaView.guestNotesOnly) {
             guests = guests.filter(g => g.notes && g.notes.trim());
         }
@@ -1130,17 +1375,19 @@ export const santaLluciaView = {
             { key: 'CONFIRMED', title: '✅ Confirmats', items: guests.filter(g => g.attendanceStatus === 'CONFIRMED') },
             { key: 'DESSERT_COFFEE_ONLY', title: '☕ Només postres/cafè', items: guests.filter(g => g.attendanceStatus === 'DESSERT_COFFEE_ONLY') },
             { key: 'PENDING', title: '⏳ Pendents', items: guests.filter(g => g.attendanceStatus === 'PENDING') },
-            { key: 'NOT_ATTENDING', title: '❌ No venen', items: guests.filter(g => g.attendanceStatus === 'NOT_ATTENDING'), collapsible: true }
+            { key: 'NOT_ATTENDING', title: '❌ No venen enguany', items: guests.filter(g => g.attendanceStatus === 'NOT_ATTENDING'), collapsible: true }
         ];
 
-        const delegatedNotAttendingIds = new Set();
+        const archivedItems = guests.filter(g => g.attendanceStatus === 'HISTORICAL_ONLY');
+
+        const delegatedActiveIds = new Set();
         (sl.items || []).forEach(it => {
-            if (it.status !== 'SKIPPED' && it.delegatedGuestId) delegatedNotAttendingIds.add(it.delegatedGuestId);
+            if (it.status !== 'SKIPPED' && it.delegatedGuestId) delegatedActiveIds.add(it.delegatedGuestId);
         });
         (sl.logistics || []).forEach(lg => {
             (lg.loans || []).forEach(ln => {
                 if (ln.loanStatus !== 'CANCELLED' && ln.loanStatus !== 'COLLECTED' && ln.loanStatus !== 'RETURNED' && ln.providerGuestId) {
-                    delegatedNotAttendingIds.add(ln.providerGuestId);
+                    delegatedActiveIds.add(ln.providerGuestId);
                 }
             });
         });
@@ -1160,7 +1407,7 @@ export const santaLluciaView = {
                                 <span>${isOpen ? '▾' : '▸'} ${grp.title}</span>
                                 <span class="econ-count-badge sm">${grp.items.length}</span>
                             </button>
-                            ${isOpen ? `<div class="sl-guest-list">${grp.items.map(g => santaLluciaView.buildGuestRowHtml(g, delegatedNotAttendingIds)).join('')}</div>` : ''}
+                            ${isOpen ? `<div class="sl-guest-list">${grp.items.map(g => santaLluciaView.buildGuestRowHtml(g, sl, counters, delegatedActiveIds)).join('')}</div>` : ''}
                         </div>
                     `;
                     return;
@@ -1174,11 +1421,26 @@ export const santaLluciaView = {
                         </div>
                         ${grp.items.length === 0
                             ? `<div class="econ-empty-sub">Cap convidat en aquest grup.</div>`
-                            : `<div class="sl-guest-list">${grp.items.map(g => santaLluciaView.buildGuestRowHtml(g, delegatedNotAttendingIds)).join('')}</div>`
+                            : `<div class="sl-guest-list">${grp.items.map(g => santaLluciaView.buildGuestRowHtml(g, sl, counters, delegatedActiveIds)).join('')}</div>`
                         }
                     </div>
                 `;
             });
+
+            if (santaLluciaView.showArchivedGuests) {
+                groupsHtml += `
+                    <div class="sl-guest-group sl-archived-group">
+                        <div class="sl-guest-group-head">
+                            <span>🏛️ Arxiu Històric (antics assistents)</span>
+                            <span class="econ-count-badge sm">${archivedItems.length}</span>
+                        </div>
+                        ${archivedItems.length === 0
+                            ? `<div class="econ-empty-sub">Encara no hi ha ningú arxivat. Pots afegir antics assistents amb «+ Convidat» i estat «🏛️ Només històric».</div>`
+                            : `<div class="sl-guest-list">${archivedItems.map(g => santaLluciaView.buildGuestRowHtml(g, sl, counters, delegatedActiveIds)).join('')}</div>`
+                        }
+                    </div>
+                `;
+            }
         }
 
         panel.innerHTML = `
@@ -1187,26 +1449,37 @@ export const santaLluciaView = {
                     <span class="sl-panel-title">👥 Assistents</span>
                     <span class="econ-count-badge">${counters.totalDiners} a taula</span>
                 </div>
-                <button type="button" class="sl-btn-sm" onclick="app.views.santallucia.openGuestModal(null)">+ Convidat</button>
+                <div class="sl-panel-actions">
+                    <button type="button" class="sl-micro-btn" onclick="app.views.santallucia.openStatsModal()" title="Estadístiques i rànquing històric">🏆 Rànquing</button>
+                    <button type="button" class="sl-btn-sm" onclick="app.views.santallucia.openGuestModal(null)">+ Convidat</button>
+                </div>
             </div>
 
             <div class="sl-guest-subbar">
                 <span class="cfg-hint">${counters.confirmedAdults} ad. · ${counters.confirmedChildren} nens${counters.confirmedBabies > 0 ? ` · ${counters.confirmedBabies} bebès` : ''}</span>
-                <button type="button" class="filter-pill ${santaLluciaView.guestNotesOnly ? 'active' : ''}" onclick="app.views.santallucia.toggleGuestNotesFilter()">
-                    📝 Notes / Al·lèrgies (${counters.notesCount})
-                </button>
+                <div class="sl-guest-pills">
+                    <button type="button" class="filter-pill ${santaLluciaView.guestNotesOnly ? 'active' : ''}" onclick="app.views.santallucia.toggleGuestNotesFilter()" title="Filtrar persones amb notes o al·lèrgies">
+                        📝 Notes (${counters.notesCount})
+                    </button>
+                    <button type="button" class="filter-pill ${santaLluciaView.showArchivedGuests ? 'active' : ''}" onclick="app.views.santallucia.toggleArchivedGuests()" title="Mostrar o amagar antics assistents que ja no venen">
+                        🏛️ Arxiu (${counters.archivedCount})
+                    </button>
+                </div>
             </div>
 
             ${groupsHtml}
         `;
     },
 
-    buildGuestRowHtml: (g, delegatedIds) => {
+    buildGuestRowHtml: (g, sl, counters, delegatedIds) => {
         const prof = PROFILE_META[g.profileType] || PROFILE_META.ADULT;
         const att = ATTENDANCE_META[g.attendanceStatus] || ATTENDANCE_META.PENDING;
+        const hStats = santaLluciaView.computeGuestHistoryStats(g, sl, counters.hasAnyHistoryData);
+
         const hostTag = g.isHost ? `<span class="sl-mini-tag host">🏠 Amf.</span>` : '';
         const profTag = g.profileType !== 'ADULT' ? `<span class="sl-mini-tag prof">${prof.short}</span>` : '';
-        const warnDeleg = (g.attendanceStatus === 'NOT_ATTENDING' && delegatedIds.has(g.id))
+        const isInactiveWithDeleg = (g.attendanceStatus === 'NOT_ATTENDING' || g.attendanceStatus === 'HISTORICAL_ONLY') && delegatedIds.has(g.id);
+        const warnDeleg = isInactiveWithDeleg
             ? `<span class="sl-mini-tag warn" title="Té delegacions actives!">⚠️ Delegació</span>`
             : '';
         const noteHtml = (g.notes && g.notes.trim())
@@ -1223,6 +1496,7 @@ export const santaLluciaView = {
                         <span class="sl-guest-name">${core.escapeHtml(g.name)}</span>
                         ${hostTag}
                         ${profTag}
+                        ${hStats.badgeHtml}
                         ${warnDeleg}
                     </div>
                     ${noteHtml}
@@ -1233,6 +1507,7 @@ export const santaLluciaView = {
                         <option value="DESSERT_COFFEE_ONLY" ${g.attendanceStatus === 'DESSERT_COFFEE_ONLY' ? 'selected' : ''}>☕ Postres</option>
                         <option value="PENDING" ${g.attendanceStatus === 'PENDING' ? 'selected' : ''}>⏳ Pendent</option>
                         <option value="NOT_ATTENDING" ${g.attendanceStatus === 'NOT_ATTENDING' ? 'selected' : ''}>❌ No ve</option>
+                        <option value="HISTORICAL_ONLY" ${g.attendanceStatus === 'HISTORICAL_ONLY' ? 'selected' : ''}>🏛️ Arxiu</option>
                     </select>
                 </div>
             </div>
@@ -1280,35 +1555,9 @@ export const santaLluciaView = {
         const bodyEl = document.getElementById('slShoppingListBody');
         if (!bodyEl) return;
 
-        const storeMap = new Map((sl.stores || []).map(s => [s.id, s]));
         const storeReceiptsSet = new Set((sl.receipts || []).filter(r => r.storeId).map(r => r.storeId));
         const q = santaLluciaView.shopSearch.trim().toLowerCase();
-
-        const enriched = (sl.items || []).map(item => ({
-            item,
-            store: storeMap.get(item.storeId) || null,
-            m: santaLluciaView.computeItemMetrics(item, sl, counters)
-        }));
-
-        const filtered = enriched.filter(({ item, store, m }) => {
-            if (santaLluciaView.balanceMode && item.status === 'SKIPPED') return false;
-            if (santaLluciaView.hideSkipped && item.status === 'SKIPPED') return false;
-            if (santaLluciaView.hideBought && (item.status === 'BOUGHT_RECEIVED' || item.status === 'ALREADY_HAVE')) return false;
-            if (santaLluciaView.onlyDelegated && !m.delegatedLabel) return false;
-
-            if (q) {
-                const hay = [
-                    item.name,
-                    store?.name || '',
-                    m.delegatedLabel,
-                    item.orderPickupNotes || '',
-                    item.postEventBalanceNotes || '',
-                    m.balanceHistNote
-                ].join(' ').toLowerCase();
-                if (!hay.includes(q)) return false;
-            }
-            return true;
-        });
+        const filtered = santaLluciaView.getFilteredEnrichedShoppingItems(sl, counters);
 
         const hdrBadge = document.getElementById('slShopHeaderBadge');
         if (hdrBadge) hdrBadge.innerText = String(filtered.length);
@@ -1355,6 +1604,7 @@ export const santaLluciaView = {
                             </div>
                             <div class="sl-store-quick-btns">
                                 ${allStoreActive.length > 0 ? `
+                                    <button type="button" class="sl-micro-btn" onclick="app.views.santallucia.openStoreShareModal('${safeStoreId}')" title="Exportar llista d'aquesta botiga a text per WhatsApp o PC">📋 Llista</button>
                                     <button type="button" class="sl-micro-btn" onclick="app.views.santallucia.bulkStoreStatus('${safeStoreId}', 'ORDERED')" title="Marcar pendents com a Encarregat">📦 Encarregat</button>
                                     <button type="button" class="sl-micro-btn" onclick="app.views.santallucia.bulkStoreStatus('${safeStoreId}', 'BOUGHT_RECEIVED')" title="Marcar actius com a Comprat">✅ Tot comprat</button>
                                 ` : ''}
@@ -1429,8 +1679,7 @@ export const santaLluciaView = {
                         </div>
                     </div>
                 `;
-            }
-            );
+            });
         }
 
         bodyEl.innerHTML = html;
@@ -1477,22 +1726,8 @@ export const santaLluciaView = {
         let histLineHtml = '';
         if (!m.hasHistory) {
             histLineHtml = `<div class="sl-item-hist"><span class="sl-new-item-tag">🆕 Nou ítem</span></div>`;
-        } else if (m.displayHistRec) {
-            const hr = m.displayHistRec;
-            const hrParts = [];
-            if (hr.statusThatYear === 'SKIPPED') {
-                hrParts.push(`Ref. ${hr.year}: No demanat`);
-            } else {
-                const qTxt = hr.qtyRawText || (hr.qtyNumeric ? `${santaLluciaView.formatQtyNum(hr.qtyNumeric)} ${hr.qtyUnit || ''}`.trim() : '');
-                if (qTxt) hrParts.push(`Ref. ${hr.year}: ${qTxt}`);
-                const pVal = santaLluciaView.parseNum(hr.price);
-                if (pVal !== null && pVal > 0) hrParts.push(core.formatMoney(pVal));
-                else if (hr.wasIncludedInStoreTotal) hrParts.push('tiquet');
-            }
-            if (m.balanceHistNote) hrParts.push(`«${m.balanceHistNote}»`);
-            if (hrParts.length > 0) {
-                histLineHtml = `<div class="sl-item-hist">📊 ${core.escapeHtml(hrParts.join(' · '))}</div>`;
-            }
+        } else if (m.histSummaryText) {
+            histLineHtml = `<div class="sl-item-hist">📊 ${core.escapeHtml(m.histSummaryText)}</div>`;
         }
 
         const pickupHtml = (item.orderPickupNotes && item.orderPickupNotes.trim())
@@ -1569,10 +1804,13 @@ export const santaLluciaView = {
                     loansHtml = `<div class="sl-loans-box" onclick="event.stopPropagation()">`;
                     loans.forEach(ln => {
                         const safeLoanId = ln.id.replace(/'/g, "\\'");
-                        const lnMeta = LOAN_STATUS_META[ln.loanStatus] || LOAN_STATUS_META.TO_REQUEST;
                         const guestObj = ln.providerGuestId ? (sl.guests || []).find(g => g.id === ln.providerGuestId) : null;
                         const provLabel = guestObj ? guestObj.name : (ln.providerPerson || 'Extern');
-                        const isGuestNo = Boolean(guestObj && guestObj.attendanceStatus === 'NOT_ATTENDING' && ln.loanStatus !== 'CANCELLED' && ln.loanStatus !== 'COLLECTED' && ln.loanStatus !== 'RETURNED');
+                        const isGuestNo = Boolean(
+                            guestObj
+                            && (guestObj.attendanceStatus === 'NOT_ATTENDING' || guestObj.attendanceStatus === 'HISTORICAL_ONLY')
+                            && ln.loanStatus !== 'CANCELLED' && ln.loanStatus !== 'COLLECTED' && ln.loanStatus !== 'RETURNED'
+                        );
                         const costVal = santaLluciaView.parseNum(ln.purchaseCost);
                         const costTag = (ln.sourceType === 'BUY' && costVal > 0) ? ` · <b>${core.formatMoney(costVal)}</b>` : '';
 
@@ -1649,7 +1887,6 @@ export const santaLluciaView = {
             </div>
         ` : '';
 
-        // Tiquets globals i despeses directes
         const receipts = (sl.receipts || []).slice().sort((a, b) => (b.expenseDate || '').localeCompare(a.expenseDate || ''));
         let receiptsHtml = '';
         if (receipts.length === 0 && fin.logisticsPurchases.length === 0) {
@@ -1687,7 +1924,6 @@ export const santaLluciaView = {
             receiptsHtml += `</div>`;
         }
 
-        // Escandall per Botiga
         const storeRows = fin.byStore.filter(s => s.realCost > 0 || s.plannedCost > 0);
         if (fin.logisticsRealCost > 0) {
             storeRows.push({
@@ -1740,7 +1976,6 @@ export const santaLluciaView = {
                 </div>
             `;
 
-        // Escandall per Categoria
         const catEntries = Object.entries(fin.byCategory)
             .filter(([, amt]) => Math.abs(amt) > 0.005)
             .sort((a, b) => b[1] - a[1]);
@@ -1767,7 +2002,6 @@ export const santaLluciaView = {
                 </div>
             `;
 
-        // Repartiment opcional post-dinar
         const hostValStr = fin.hostAssumedAmount > 0 ? String(fin.hostAssumedAmount).replace('.', ',') : '';
         const manualQuotaStr = fin.manualQuota !== null ? String(fin.manualQuota).replace('.', ',') : '';
 
@@ -1862,7 +2096,10 @@ export const santaLluciaView = {
                 <div class="sl-panel-title-wrap">
                     <span class="sl-panel-title">💶 Despeses, Escandall i Repartiment</span>
                 </div>
-                <button type="button" class="sl-btn-sm" onclick="app.views.santallucia.openReceiptModal(null, null)">+ Tiquet / Despesa</button>
+                <div class="sl-panel-actions">
+                    <button type="button" class="sl-btn-sm secondary" onclick="app.views.santallucia.exportSpreadsheetXlsx()" title="Exportar tot Santa Llúcia a un fitxer .xlsx per a Google Sheets">📗 Exportar a Google Sheets (.xlsx)</button>
+                    <button type="button" class="sl-btn-sm" onclick="app.views.santallucia.openReceiptModal(null, null)">+ Tiquet / Despesa</button>
+                </div>
             </div>
 
             <div class="sl-kpi-grid">
@@ -1941,6 +2178,11 @@ export const santaLluciaView = {
 
     toggleGuestNotesFilter: () => {
         santaLluciaView.guestNotesOnly = !santaLluciaView.guestNotesOnly;
+        santaLluciaView.render();
+    },
+
+    toggleArchivedGuests: () => {
+        santaLluciaView.showArchivedGuests = !santaLluciaView.showArchivedGuests;
         santaLluciaView.render();
     },
 
@@ -2132,27 +2374,90 @@ export const santaLluciaView = {
         core.renderAll();
     },
 
-    /* --- [7] MODAL DINÀMIC (#slModal) — CRUD COMPLET I IMPORT/EXPORT JSON --- */
-    showModal: (title, bodyHtml, showDelete = false) => {
+    /* --- [7] MODAL DINÀMIC (#slModal), NAVEGADOR ‹ X/N ›, WHATSAPP BOTIGA I ESTADÍSTIQUES --- */
+    showModal: (title, bodyHtml, opts = {}) => {
+        const options = typeof opts === 'boolean' ? { showDelete: opts } : (opts || {});
         document.getElementById('slModalTitle').innerText = title;
         document.getElementById('slModalBody').innerHTML = bodyHtml;
-        document.getElementById('slModalDeleteBtn').classList.toggle('hidden', !showDelete);
+        document.getElementById('slModalDeleteBtn')?.classList.toggle('hidden', !options.showDelete);
+
+        const saveBtn = document.getElementById('slModalSaveBtn');
+        const cancelBtn = document.getElementById('slModalCancelBtn');
+        if (saveBtn) {
+            saveBtn.classList.toggle('hidden', Boolean(options.hideSave));
+            saveBtn.innerText = options.saveLabel || 'Guardar';
+            saveBtn.style.background = options.saveBg || '';
+        }
+        if (cancelBtn) {
+            cancelBtn.innerText = options.cancelLabel || 'Cancel·lar';
+        }
+
+        santaLluciaView.updateModalNavHeader();
         document.getElementById('slModal').style.display = 'block';
         document.getElementById('slModalBody')?.scrollTo(0, 0);
+    },
+
+    updateModalNavHeader: () => {
+        const navWrap = document.getElementById('slModalNav');
+        const posEl = document.getElementById('slModalNavPos');
+        const prevBtn = document.getElementById('slModalPrevBtn');
+        const nextBtn = document.getElementById('slModalNextBtn');
+        if (!navWrap || !posEl || !prevBtn || !nextBtn) return;
+
+        const ctx = santaLluciaView.modalCtx;
+        const list = ctx?.navList;
+        const idx = (ctx?.id && Array.isArray(list)) ? list.indexOf(ctx.id) : -1;
+
+        if (idx === -1 || list.length <= 1) {
+            navWrap.classList.add('hidden');
+            return;
+        }
+
+        navWrap.classList.remove('hidden');
+        posEl.innerText = `${idx + 1} / ${list.length}`;
+        prevBtn.disabled = (idx <= 0);
+        nextBtn.disabled = (idx >= list.length - 1);
+    },
+
+    navigateModal: (dir) => {
+        const ctx = santaLluciaView.modalCtx;
+        if (!ctx || !ctx.id || !Array.isArray(ctx.navList)) return;
+        const idx = ctx.navList.indexOf(ctx.id);
+        const nextIdx = idx + dir;
+        if (idx === -1 || nextIdx < 0 || nextIdx >= ctx.navList.length) return;
+
+        const savedOk = santaLluciaView.saveModal(false, false);
+        if (!savedOk) return;
+
+        const targetId = ctx.navList[nextIdx];
+        const preservedList = ctx.navList.slice();
+        if (ctx.type === 'guest') {
+            santaLluciaView.openGuestModal(targetId, preservedList);
+        } else if (ctx.type === 'item') {
+            santaLluciaView.openItemModal(targetId, null, null, preservedList);
+        } else if (ctx.type === 'logistics') {
+            santaLluciaView.openLogisticsModal(targetId, preservedList);
+        }
     },
 
     buildGuestSelectOptions: (selectedGuestId, emptyLabel) => {
         const sl = santaLluciaView.getData();
         let opts = `<option value="">${core.escapeHtml(emptyLabel)}</option>`;
-        (sl.guests || []).slice().sort((a, b) => (a.name || '').localeCompare(b.name || '', 'ca')).forEach(g => {
-            const suffix = g.attendanceStatus === 'NOT_ATTENDING' ? ' (❌ No ve)' : '';
-            opts += `<option value="${core.escapeHtml(g.id)}" ${selectedGuestId === g.id ? 'selected' : ''}>${core.escapeHtml(g.name)}${suffix}</option>`;
-        });
+        (sl.guests || [])
+            .filter(g => g.attendanceStatus !== 'HISTORICAL_ONLY' || g.id === selectedGuestId)
+            .slice()
+            .sort((a, b) => (a.name || '').localeCompare(b.name || '', 'ca'))
+            .forEach(g => {
+                let suffix = '';
+                if (g.attendanceStatus === 'NOT_ATTENDING') suffix = ' (❌ No ve)';
+                else if (g.attendanceStatus === 'HISTORICAL_ONLY') suffix = ' (🏛️ Arxivat)';
+                opts += `<option value="${core.escapeHtml(g.id)}" ${selectedGuestId === g.id ? 'selected' : ''}>${core.escapeHtml(g.name)}${suffix}</option>`;
+            });
         opts += `<option value="__EXTERNAL__" ${selectedGuestId === '__EXTERNAL__' ? 'selected' : ''}>✍️ Altra persona externa...</option>`;
         return opts;
     },
 
-    /* --- 7.1. Configuració d'Edició + Import/Export JSON --- */
+    /* --- 7.1. Configuració d'Edició + Import/Export JSON i Google Sheets --- */
     openEditionModal: () => {
         const sl = santaLluciaView.getData();
         const ed = sl.edition;
@@ -2169,6 +2474,8 @@ export const santaLluciaView = {
             return `<option value="${core.escapeHtml(y)}" ${String(ed.defaultReferenceYear) === String(y) ? 'selected' : ''}>Edició ${core.escapeHtml(y)}${core.escapeHtml(info)}</option>`;
         }).join('');
 
+        const pastYearsStr = (ed.pastYears || []).join(', ');
+
         santaLluciaView.showModal('⚙️ Configuració i Dades de Santa Llúcia', `
             <div class="modal-form-two-col">
                 <div>
@@ -2181,101 +2488,333 @@ export const santaLluciaView = {
                 </div>
             </div>
 
-            <label class="cfg-label">Edició històrica base per a l'escalat proporcional:</label>
+            <label class="cfg-label">Edició històrica base per a l'escalat de quantitats:</label>
             <select id="slEdRefYear">${histOpts}</select>
 
+            <label class="cfg-label">Edicions anteriors celebrades (per a l'històric d'assistents):</label>
+            <input type="text" id="slEdPastYears" value="${core.escapeHtml(pastYearsStr)}" placeholder="Ex: 2015, 2016, 2017, ..., 2025">
+            <div class="cfg-hint">Separades per coma. Serveixen per mostrar els xips d'any i calcular plens i ratxes.</div>
+
             <label class="cfg-label">Notes generals d'aquesta edició (Opcional):</label>
-            <textarea id="slEdNotes" rows="3" placeholder="Ex: Hora de convocatòria, recordatoris generals...">${core.escapeHtml(ed.generalNotes || '')}</textarea>
+            <textarea id="slEdNotes" rows="2" placeholder="Ex: Hora de convocatòria, recordatoris generals...">${core.escapeHtml(ed.generalNotes || '')}</textarea>
 
             <div class="sl-data-io-box">
-                <div style="font-weight:700; margin-bottom:4px;">📂 Càrrega i Còpia de Dades de Santa Llúcia (JSON)</div>
-                <div class="cfg-hint" style="margin-bottom:10px;">Importa el fitxer llavor amb l'històric o exporta l'estat actual del mòdul. Es sincronitzarà automàticament amb el vostre <code>dades.json</code> privat.</div>
+                <div style="font-weight:700; margin-bottom:4px;">📗 Full de Càlcul i Còpia de Dades</div>
+                <div class="cfg-hint" style="margin-bottom:10px;">Pots descarregar un fitxer <b>.xlsx multipestanya</b> llest per pujar o obrir directament a <b>Google Sheets</b>, o bé importar/exportar el JSON del mòdul.</div>
                 <div style="display:flex; flex-wrap:wrap; gap:8px;">
-                    <button type="button" class="sl-btn-sm" onclick="app.views.santallucia.triggerImportFile()">⬆️ Importar JSON Santa Llúcia</button>
-                    <button type="button" class="sl-btn-sm secondary" onclick="app.views.santallucia.exportModuleJson()">⬇️ Exportar JSON Santa Llúcia</button>
+                    <button type="button" class="sl-btn-sm" onclick="app.views.santallucia.exportSpreadsheetXlsx()">📗 Exportar a Google Sheets (.xlsx)</button>
+                    <button type="button" class="sl-btn-sm secondary" onclick="app.views.santallucia.triggerImportFile()">⬆️ Importar JSON</button>
+                    <button type="button" class="sl-btn-sm secondary" onclick="app.views.santallucia.exportModuleJson()">⬇️ Exportar JSON</button>
                 </div>
             </div>
-        `, false);
+        `, { showDelete: false });
     },
 
-    triggerImportFile: () => {
-        document.getElementById('slImportFileInput')?.click();
-    },
-
-    exportModuleJson: () => {
+    /* --- 7.2. Exportar Llista de Botiga per WhatsApp / PC --- */
+    openStoreShareModal: (storeId) => {
         const sl = santaLluciaView.getData();
-        const payload = JSON.stringify({ santaLlucia: sl }, null, 2);
-        const blob = new Blob([payload], { type: 'application/json' });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = `santallucia_${sl.edition.year || core.getChristmasYear()}.json`;
-        a.click();
+        const store = (sl.stores || []).find(s => s.id === storeId);
+        if (!store) return;
+
+        santaLluciaView.modalCtx = { type: 'storeShare', storeId };
+
+        santaLluciaView.showModal(`📋 Llista — ${store.name}`, `
+            <p style="font-size:0.84em; color:#555; margin-bottom:8px;">Tria quins productes d'aquest comerç vols incloure. Pots retocar el text lliurement abans de copiar-lo per a WhatsApp o PC.</p>
+
+            <div class="share-opts" style="margin-top:0;">
+                <label><input type="checkbox" id="slShareIncPending" checked onchange="app.views.santallucia.regenerateStoreShareText()"> ⏳ Pendents</label>
+                <label><input type="checkbox" id="slShareIncOrdered" onchange="app.views.santallucia.regenerateStoreShareText()"> 📦 Encarregats</label>
+                <label><input type="checkbox" id="slShareIncBought" onchange="app.views.santallucia.regenerateStoreShareText()"> ✅ Comprats</label>
+            </div>
+
+            <div class="share-opts">
+                <label><input type="checkbox" id="slShareIncHeader" checked onchange="app.views.santallucia.regenerateStoreShareText()"> Incloure nom de la botiga</label>
+                <label><input type="checkbox" id="slShareIncNotes" onchange="app.views.santallucia.regenerateStoreShareText()"> Incloure notes d'encàrrec</label>
+            </div>
+
+            <textarea id="slShareStoreTextarea" rows="10" style="font-size:0.92em; line-height:1.45; background:#fffdf9;"></textarea>
+        `, {
+            showDelete: false,
+            saveLabel: '📋 Copiar text',
+            saveBg: '#2471a3',
+            cancelLabel: 'Tancar'
+        });
+
+        santaLluciaView.regenerateStoreShareText();
     },
 
-    handleImportFile: (e) => {
-        const file = e.target.files?.[0];
-        if (!file) return;
-        const reader = new FileReader();
-        reader.onload = (ev) => {
-            try {
-                const parsed = JSON.parse(ev.target.result);
-                const rawSl = parsed.santaLlucia ? parsed.santaLlucia : parsed;
-                if (!rawSl || typeof rawSl !== 'object' || (!Array.isArray(rawSl.guests) && !Array.isArray(rawSl.items) && !Array.isArray(rawSl.stores))) {
-                    alert("El fitxer seleccionat no té el format de dades de Santa Llúcia.");
-                    return;
-                }
+    regenerateStoreShareText: () => {
+        const ctx = santaLluciaView.modalCtx;
+        if (!ctx || ctx.type !== 'storeShare') return;
+        const sl = santaLluciaView.getData();
+        const store = (sl.stores || []).find(s => s.id === ctx.storeId);
+        const area = document.getElementById('slShareStoreTextarea');
+        if (!store || !area) return;
 
-                if (santaLluciaView.hasContent()) {
-                    if (!confirm("Això carregarà les dades del fitxer JSON al mòdul de Santa Llúcia actual. Vols continuar?")) {
-                        return;
-                    }
-                }
+        const incPending = Boolean(document.getElementById('slShareIncPending')?.checked);
+        const incOrdered = Boolean(document.getElementById('slShareIncOrdered')?.checked);
+        const incBought = Boolean(document.getElementById('slShareIncBought')?.checked);
+        const incHeader = Boolean(document.getElementById('slShareIncHeader')?.checked);
+        const incNotes = Boolean(document.getElementById('slShareIncNotes')?.checked);
 
-                const normalized = santaLluciaView.ensureData(rawSl);
-                const now = Date.now();
-                normalized.edition.updatedAt = now;
+        const counters = santaLluciaView.computeGuestCounters(sl);
+        const allowedStatuses = new Set();
+        if (incPending) allowedStatuses.add('PENDING');
+        if (incOrdered) allowedStatuses.add('ORDERED');
+        if (incBought) allowedStatuses.add('BOUGHT_RECEIVED');
 
-                const importedIds = new Set();
-                ['guests', 'stores', 'items', 'logistics', 'receipts'].forEach(listKey => {
-                    normalized[listKey].forEach(obj => {
-                        obj.updatedAt = now;
-                        if (obj.id) importedIds.add(obj.id);
-                        if (listKey === 'logistics' && Array.isArray(obj.loans)) {
-                            obj.loans.forEach(ln => { if (ln.id) importedIds.add(ln.id); });
-                        }
-                    });
-                });
+        const storeItems = (sl.items || []).filter(it => it.storeId === store.id && allowedStatuses.has(it.status));
+        if (storeItems.length === 0) {
+            area.value = '';
+            area.placeholder = 'Cap producte coincideix amb els estats marcats.';
+            return;
+        }
 
-                if (Array.isArray(core.data.deletedIds)) {
-                    core.data.deletedIds = core.data.deletedIds.filter(id => !importedIds.has(id));
-                }
-
-                core.data.santaLlucia = normalized;
-                core.saveLocal();
-                core.closeModal('slModal');
-                core.renderAll();
-            } catch (err) {
-                alert("Error llegint el fitxer JSON: " + err.message);
+        const lines = [];
+        if (incHeader) {
+            lines.push(`*${store.name}*`);
+            if (incNotes && store.editionOrderNotes && store.editionOrderNotes.trim()) {
+                lines.push(`_${store.editionOrderNotes.trim().replace(/\n+/g, ' ')}_`);
             }
-        };
-        reader.readAsText(file);
-        e.target.value = '';
+        }
+
+        storeItems.forEach(it => {
+            const m = santaLluciaView.computeItemMetrics(it, sl, counters);
+            let line = `- ${it.name}`;
+            if (m.effectiveQtyLabel) {
+                line += `: ${m.effectiveQtyLabel}`;
+            }
+            if (incNotes && it.orderPickupNotes && it.orderPickupNotes.trim()) {
+                line += ` (${it.orderPickupNotes.trim().replace(/\n+/g, ' ')})`;
+            }
+            lines.push(line);
+        });
+
+        area.value = lines.join('\n');
     },
 
-    /* --- 7.2. Modal Assistent --- */
-    openGuestModal: (guestId = null) => {
+    copyStoreShareText: () => {
+        const area = document.getElementById('slShareStoreTextarea');
+        if (!area || !area.value.trim()) {
+            alert("No hi ha cap text per copiar.");
+            return;
+        }
+        const btn = document.getElementById('slModalSaveBtn');
+        const markCopied = () => {
+            if (!btn) return;
+            btn.innerText = '✅ Copiat al porta-retalls!';
+            btn.style.background = 'var(--c-green)';
+            setTimeout(() => {
+                if (santaLluciaView.modalCtx?.type === 'storeShare') {
+                    btn.innerText = '📋 Copiar text';
+                    btn.style.background = '#2471a3';
+                }
+            }, 2000);
+        };
+
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(area.value).then(markCopied).catch(() => {
+                area.select();
+                document.execCommand('copy');
+                markCopied();
+            });
+        } else {
+            area.select();
+            document.execCommand('copy');
+            markCopied();
+        }
+    },
+
+    /* --- 7.3. Modal Estadístiques i Rànquing Històric (🏆) --- */
+    openStatsModal: () => {
+        const sl = santaLluciaView.getData();
+        const counters = santaLluciaView.computeGuestCounters(sl);
+        santaLluciaView.modalCtx = { type: 'stats' };
+
+        const currentYear = Number(sl.edition.year) || core.getChristmasYear();
+        const pastYears = santaLluciaView.normalizeYearsList(sl.edition.pastYears, currentYear);
+        const allYears = [...pastYears, currentYear];
+        const totalEditionsPossible = allYears.length;
+
+        const guestStats = (sl.guests || []).map(g => ({
+            g,
+            st: santaLluciaView.computeGuestHistoryStats(g, sl, counters.hasAnyHistoryData)
+        }));
+
+        const everAttended = guestStats.filter(x => x.st.totalEditions > 0)
+            .sort((a, b) => {
+                if (b.st.totalEditions !== a.st.totalEditions) return b.st.totalEditions - a.st.totalEditions;
+                if (b.st.maxStreak !== a.st.maxStreak) return b.st.maxStreak - a.st.maxStreak;
+                return (a.g.name || '').localeCompare(b.g.name || '', 'ca');
+            });
+
+        const fullHouseList = everAttended.filter(x => x.st.isFullHouse).map(x => x.g.name);
+        const debutList = everAttended.filter(x => x.st.isDebut).map(x => x.g.name);
+        const missedLegends = everAttended.filter(x => !x.st.attendsCurrent && x.st.pastCount >= 3).map(x => `${x.g.name} (${x.st.pastCount})`);
+
+        const yearlyCounts = allYears.map(y => {
+            const count = guestStats.filter(x => x.st.attendedSetAll.has(y)).length;
+            const histInfo = sl.historicalEditions[String(y)];
+            return { year: y, count, histInfo };
+        });
+        const maxYearCount = Math.max(1, ...yearlyCounts.map(x => x.count));
+
+        const hintBanner = !counters.hasAnyHistoryData ? `
+            <div class="sl-balance-banner" style="margin-bottom:12px;">
+                💡 <b>Consell:</b> Entra a qualsevol assistent i marca els xips dels anys que ha vingut (pots passar d'un a l'altre amb les fletxes <b>‹ ›</b> de dalt i es guarda sol!).
+            </div>
+        ` : '';
+
+        const rankingHtml = everAttended.length === 0
+            ? `<div class="econ-empty-sub">Encara no hi ha cap assistència registrada.</div>`
+            : `
+                <div class="sl-table-wrap" style="max-height:290px; overflow-y:auto;">
+                    <table class="sl-escandall-table">
+                        <thead>
+                            <tr>
+                                <th>#</th>
+                                <th>Assistent</th>
+                                <th class="num">Edicions</th>
+                                <th class="num">Millor ratxa</th>
+                                <th class="num">1a vegada</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            ${everAttended.map((x, idx) => {
+                                const medal = idx === 0 ? '🥇' : (idx === 1 ? '🥈' : (idx === 2 ? '🥉' : `${idx + 1}.`));
+                                const pct = totalEditionsPossible > 0 ? Math.round((x.st.totalEditions / totalEditionsPossible) * 100) : 0;
+                                const activeTag = x.st.currentStreak >= 2 ? ` <span title="Ratxa activa">🔥${x.st.currentStreak}</span>` : '';
+                                return `
+                                    <tr>
+                                        <td><b>${medal}</b></td>
+                                        <td>
+                                            <b>${core.escapeHtml(x.g.name)}</b>
+                                            ${x.g.attendanceStatus === 'HISTORICAL_ONLY' ? `<span class="sl-mini-tag">🏛️</span>` : ''}
+                                        </td>
+                                        <td class="num"><b>${x.st.totalEditions}/${totalEditionsPossible}</b> <span class="econ-muted">(${pct}%)</span></td>
+                                        <td class="num">${x.st.maxStreak} seg.${activeTag}</td>
+                                        <td class="num">${x.st.firstYear || '—'}</td>
+                                    </tr>
+                                `;
+                            }).join('')}
+                        </tbody>
+                    </table>
+                </div>
+            `;
+
+        const timelineHtml = `
+            <div class="sl-cat-bars">
+                ${yearlyCounts.slice().reverse().map(yc => {
+                    const pct = Math.round((yc.count / maxYearCount) * 100);
+                    const isCurr = yc.year === currentYear;
+                    const extra = yc.histInfo ? ` · Oficial: ${yc.histInfo.dinersTotal} com.` : (isCurr ? ' · Edició actual' : '');
+                    return `
+                        <div class="sl-cat-bar-item">
+                            <div class="sl-cat-bar-top">
+                                <span><b>${yc.year}</b><span class="cfg-hint">${core.escapeHtml(extra)}</span></span>
+                                <span><b>${yc.count}</b> pers.</span>
+                            </div>
+                            <div class="ratio-bar-bg slim">
+                                <div class="ratio-bar-fill" style="width:${pct}%; ${isCurr ? 'background:var(--c-red);' : ''}"></div>
+                            </div>
+                        </div>
+                    `;
+                }).join('')}
+            </div>
+        `;
+
+        santaLluciaView.showModal('🏆 Estadístiques i Història de Santa Llúcia', `
+            ${hintBanner}
+
+            <div class="sl-kpi-grid">
+                <div class="sl-kpi-box">
+                    <span class="sl-kpi-label">📅 Edicions (${allYears[0] || currentYear}–${currentYear})</span>
+                    <span class="sl-kpi-val">${totalEditionsPossible}</span>
+                </div>
+                <div class="sl-kpi-box">
+                    <span class="sl-kpi-label">👥 Cens Històric Total</span>
+                    <span class="sl-kpi-val">${everAttended.length}</span>
+                </div>
+                <div class="sl-kpi-box">
+                    <span class="sl-kpi-label">👑 Plens Absoluts</span>
+                    <span class="sl-kpi-val" style="color:var(--c-green-dark);">${fullHouseList.length}</span>
+                    ${fullHouseList.length > 0 ? `<span class="cfg-hint">${core.escapeHtml(fullHouseList.join(', '))}</span>` : ''}
+                </div>
+                <div class="sl-kpi-box">
+                    <span class="sl-kpi-label">🌱 Debutants ${currentYear}</span>
+                    <span class="sl-kpi-val">${counters.hasAnyHistoryData ? debutList.length : '—'}</span>
+                    ${counters.hasAnyHistoryData && debutList.length > 0 ? `<span class="cfg-hint">${core.escapeHtml(debutList.join(', '))}</span>` : ''}
+                </div>
+            </div>
+
+            ${missedLegends.length > 0 ? `
+                <div class="sl-general-note" style="margin-top:0; margin-bottom:12px;">
+                    🏛️ <b>Clàssics absents enguany (3+ edicions):</b> ${core.escapeHtml(missedLegends.join(', '))}
+                </div>
+            ` : ''}
+
+            <div class="sl-subcard" style="margin-bottom:12px;">
+                <div class="sl-subcard-head"><b>🏅 Rànquing de Fidelitat i Ratxes</b></div>
+                ${rankingHtml}
+            </div>
+
+            <div class="sl-subcard">
+                <div class="sl-subcard-head"><b>📈 Assistents Registrats per Edició</b></div>
+                ${timelineHtml}
+            </div>
+        `, {
+            showDelete: false,
+            hideSave: true,
+            cancelLabel: 'Tancar'
+        });
+    },
+
+    /* --- 7.4. Modal Assistent (amb xips d'històric 2015–2025) --- */
+    openGuestModal: (guestId = null, navListOverride = null) => {
         const sl = santaLluciaView.getData();
         const existing = guestId ? sl.guests.find(x => x.id === guestId) : null;
-        santaLluciaView.modalCtx = { type: 'guest', id: existing?.id || null };
+        const navList = existing
+            ? (navListOverride || santaLluciaView.getVisibleGuestIds(sl))
+            : null;
+        santaLluciaView.modalCtx = { type: 'guest', id: existing?.id || null, navList };
 
+        const defaultStatus = (!existing && santaLluciaView.showArchivedGuests) ? 'HISTORICAL_ONLY' : 'CONFIRMED';
         const g = existing || {
             name: '',
             profileType: 'ADULT',
-            attendanceStatus: 'CONFIRMED',
+            attendanceStatus: defaultStatus,
             isHost: false,
-            notes: ''
+            notes: '',
+            attendedYears: []
         };
+
+        const currentYear = Number(sl.edition.year) || core.getChristmasYear();
+        const pastYears = santaLluciaView.normalizeYearsList(sl.edition.pastYears, currentYear);
+        const attendedSet = new Set((g.attendedYears || []).map(Number));
+        const attendsCurrent = g.attendanceStatus === 'CONFIRMED' || g.attendanceStatus === 'DESSERT_COFFEE_ONLY';
+
+        const yearChipsHtml = pastYears.length > 0 ? `
+            <div class="sl-years-box">
+                <div class="sl-years-head">
+                    <span class="cfg-label" style="margin-top:0;">📅 Edicions passades on va assistir:</span>
+                    <div style="display:flex; gap:5px;">
+                        <button type="button" class="sl-micro-btn" onclick="app.views.santallucia.setAllGuestYearChips(true)">Tots</button>
+                        <button type="button" class="sl-micro-btn" onclick="app.views.santallucia.setAllGuestYearChips(false)">Cap</button>
+                    </div>
+                </div>
+                <div class="chip-group-list" style="margin-top:6px;">
+                    ${pastYears.map(y => `
+                        <label class="person-chip">
+                            <input type="checkbox" name="slGuestYearCheck" value="${y}" ${attendedSet.has(y) ? 'checked' : ''}>
+                            <span>${y}</span>
+                        </label>
+                    `).join('')}
+                </div>
+                <div class="cfg-hint" style="margin-top:7px;">
+                    Edició actual (<b>${currentYear}</b>): ${attendsCurrent ? '✅ Suma automàticament (Confirmat / Postres)' : '— No suma mentre no estigui confirmat'}
+                </div>
+            </div>
+        ` : '';
 
         santaLluciaView.showModal(existing ? '✏️ Editar Assistent' : '👤 Nou Assistent', `
             <label class="cfg-label" style="margin-top:0;">Nom:</label>
@@ -2296,22 +2835,31 @@ export const santaLluciaView = {
                         <option value="CONFIRMED" ${g.attendanceStatus === 'CONFIRMED' ? 'selected' : ''}>✅ Confirmat</option>
                         <option value="DESSERT_COFFEE_ONLY" ${g.attendanceStatus === 'DESSERT_COFFEE_ONLY' ? 'selected' : ''}>☕ Només postres/cafè</option>
                         <option value="PENDING" ${g.attendanceStatus === 'PENDING' ? 'selected' : ''}>⏳ Pendent</option>
-                        <option value="NOT_ATTENDING" ${g.attendanceStatus === 'NOT_ATTENDING' ? 'selected' : ''}>❌ No ve</option>
+                        <option value="NOT_ATTENDING" ${g.attendanceStatus === 'NOT_ATTENDING' ? 'selected' : ''}>❌ No ve enguany</option>
+                        <option value="HISTORICAL_ONLY" ${g.attendanceStatus === 'HISTORICAL_ONLY' ? 'selected' : ''}>🏛️ Només històric (Arxivat)</option>
                     </select>
                 </div>
             </div>
 
-            <label class="toggle-tracking" style="margin-top:14px;">
+            <label class="toggle-tracking" style="margin-top:12px;">
                 <input type="checkbox" id="slGuestIsHost" ${g.isHost ? 'checked' : ''}>
                 <span>🏠 <b>Amfitrió/na</b> (exclòs de cobraments si s'activa el repartiment)</span>
             </label>
 
+            ${yearChipsHtml}
+
             <label class="cfg-label">Notes, al·lèrgies o logística (Opcional):</label>
-            <textarea id="slGuestNotes" rows="3" placeholder="Ex: Intolerància, trona, arriba una mica més tard...">${core.escapeHtml(g.notes || '')}</textarea>
-        `, Boolean(existing));
+            <textarea id="slGuestNotes" rows="2" placeholder="Ex: Intolerància, trona, arriba una mica més tard...">${core.escapeHtml(g.notes || '')}</textarea>
+        `, { showDelete: Boolean(existing) });
     },
 
-    /* --- 7.3. Modal Botiga / Comerç --- */
+    setAllGuestYearChips: (checked) => {
+        document.querySelectorAll('input[name="slGuestYearCheck"]').forEach(c => {
+            c.checked = Boolean(checked);
+        });
+    },
+
+    /* --- 7.5. Modal Botiga / Comerç --- */
     openStoreModal: (storeId = null) => {
         const sl = santaLluciaView.getData();
         const existing = storeId ? sl.stores.find(x => x.id === storeId) : null;
@@ -2343,15 +2891,18 @@ export const santaLluciaView = {
 
             <label class="cfg-label">ℹ️ Dades habituals del comerç (Opcional):</label>
             <textarea id="slStoreDefaultNotes" rows="2" placeholder="Ex: Adreça, telèfon, què s'hi demana habitualment...">${core.escapeHtml(st.defaultOrderNotes || '')}</textarea>
-        `, Boolean(existing));
+        `, { showDelete: Boolean(existing) });
     },
 
-    /* --- 7.4. Modal Ítem de Compra --- */
-    openItemModal: (itemId = null, presetStoreId = null, presetCat = null) => {
+    /* --- 7.6. Modal Ítem de Compra --- */
+    openItemModal: (itemId = null, presetStoreId = null, presetCat = null, navListOverride = null) => {
         const sl = santaLluciaView.getData();
         const counters = santaLluciaView.computeGuestCounters(sl);
         const existing = itemId ? sl.items.find(x => x.id === itemId) : null;
-        santaLluciaView.modalCtx = { type: 'item', id: existing?.id || null };
+        const navList = existing
+            ? (navListOverride || santaLluciaView.getVisibleShoppingItemIds(sl, counters))
+            : null;
+        santaLluciaView.modalCtx = { type: 'item', id: existing?.id || null, navList };
 
         const defaultStoreId = presetStoreId || sl.stores[0]?.id || '';
         const it = existing || {
@@ -2458,7 +3009,6 @@ export const santaLluciaView = {
 
             ${suggHintHtml}
             <input type="hidden" id="slItemOverridden" value="${it.isQtyManuallyOverridden ? '1' : '0'}">
-            <input type="hidden" id="slItemOrigNum" value="${m.effectiveQtyNumeric ?? ''}">
 
             <div class="modal-form-two-col">
                 <div>
@@ -2510,7 +3060,7 @@ export const santaLluciaView = {
             </div>
 
             ${histBoxHtml}
-        `, Boolean(existing));
+        `, { showDelete: Boolean(existing) });
     },
 
     toggleQuickStoreBox: () => {
@@ -2558,12 +3108,15 @@ export const santaLluciaView = {
         if (ovInput) ovInput.value = '0';
     },
 
-    /* --- 7.5. Modal Element de Logística i Préstec --- */
-    openLogisticsModal: (logId = null) => {
+    /* --- 7.7. Modal Element de Logística i Préstec --- */
+    openLogisticsModal: (logId = null, navListOverride = null) => {
         const sl = santaLluciaView.getData();
         const counters = santaLluciaView.computeGuestCounters(sl);
         const existing = logId ? sl.logistics.find(x => x.id === logId) : null;
-        santaLluciaView.modalCtx = { type: 'logistics', id: existing?.id || null };
+        const navList = existing
+            ? (navListOverride || santaLluciaView.getVisibleLogisticsIds(sl))
+            : null;
+        santaLluciaView.modalCtx = { type: 'logistics', id: existing?.id || null, navList };
 
         const lg = existing || {
             name: '',
@@ -2628,7 +3181,7 @@ export const santaLluciaView = {
 
             <label class="cfg-label">Notes (Opcional):</label>
             <textarea id="slLogNotes" rows="2" placeholder="Anotacions sobre préstecs habituals o muntatge...">${core.escapeHtml(lg.notes || '')}</textarea>
-        `, Boolean(existing));
+        `, { showDelete: Boolean(existing) });
     },
 
     openLoanModal: (logId, loanId = null) => {
@@ -2699,11 +3252,11 @@ export const santaLluciaView = {
             <label class="cfg-label">Notes de recollida / retorn (Opcional):</label>
             <textarea id="slLoanNotes" rows="2" placeholder="Ex: Recollir divendres a la tarda...">${core.escapeHtml(ln.pickupNotes || '')}</textarea>
             `,
-            Boolean(existing)
+            { showDelete: Boolean(existing) }
         );
     },
 
-    /* --- 7.6. Modal Tiquet Global / Despesa --- */
+    /* --- 7.8. Modal Tiquet Global / Despesa --- */
     openReceiptModal: (receiptId = null, presetStoreId = null) => {
         const sl = santaLluciaView.getData();
         const existing = receiptId ? sl.receipts.find(x => x.id === receiptId) : null;
@@ -2752,7 +3305,7 @@ export const santaLluciaView = {
                     <input type="date" id="slRecDate" value="${core.escapeHtml(r.expenseDate || '')}">
                 </div>
             </div>
-        `, Boolean(existing));
+        `, { showDelete: Boolean(existing) });
     },
 
     onModalFieldChange: () => {
@@ -2773,27 +3326,52 @@ export const santaLluciaView = {
         }
     },
 
-    /* --- 7.7. Desar, Eliminar i Tancament per Backdrop --- */
-    saveModal: (silentIfEmpty = false) => {
+    /* --- 7.9. Desar, Eliminar i Tancament per Backdrop --- */
+    saveModal: (silentIfEmpty = false, closeAfter = true) => {
         const ctx = santaLluciaView.modalCtx;
-        if (!ctx) return;
+        if (!ctx) return false;
+
+        if (ctx.type === 'storeShare') {
+            if (silentIfEmpty) {
+                if (closeAfter) core.closeModal('slModal');
+                return true;
+            }
+            santaLluciaView.copyStoreShareText();
+            return true;
+        }
+        if (ctx.type === 'stats') {
+            if (closeAfter) core.closeModal('slModal');
+            return true;
+        }
+
         const sl = santaLluciaView.getData();
         const now = Date.now();
 
         if (ctx.type === 'edition') {
             const y = parseInt(document.getElementById('slEdYear')?.value, 10) || core.getChristmasYear();
+            const rawPast = (document.getElementById('slEdPastYears')?.value || '').split(',').map(s => s.trim()).filter(Boolean);
             sl.edition.year = y;
             sl.edition.eventDate = document.getElementById('slEdDate')?.value || '';
             sl.edition.defaultReferenceYear = parseInt(document.getElementById('slEdRefYear')?.value, 10) || 2024;
+            sl.edition.pastYears = rawPast.length > 0
+                ? santaLluciaView.normalizeYearsList(rawPast, y)
+                : santaLluciaView.buildDefaultPastYears(y);
             sl.edition.generalNotes = (document.getElementById('slEdNotes')?.value || '').trim();
             sl.edition.updatedAt = now;
         } else if (ctx.type === 'guest') {
             const name = (document.getElementById('slGuestName')?.value || '').trim();
             if (!name) {
-                if (silentIfEmpty) { core.closeModal('slModal'); return; }
-                return alert("Escriu el nom de l'assistent.");
+                if (silentIfEmpty) { if (closeAfter) core.closeModal('slModal'); return false; }
+                alert("Escriu el nom de l'assistent.");
+                return false;
             }
             const existing = ctx.id ? sl.guests.find(x => x.id === ctx.id) : null;
+            const checkedYears = Array.from(document.querySelectorAll('input[name="slGuestYearCheck"]:checked')).map(c => parseInt(c.value, 10));
+            const newStatus = document.getElementById('slGuestStatus').value;
+            if (newStatus === 'HISTORICAL_ONLY') {
+                santaLluciaView.showArchivedGuests = true;
+            }
+
             const obj = Object.assign({
                 id: ctx.id || santaLluciaView.uid('g'),
                 isExemptFromSplit: false,
@@ -2803,8 +3381,9 @@ export const santaLluciaView = {
             }, existing || {}, {
                 name,
                 profileType: document.getElementById('slGuestProfile').value,
-                attendanceStatus: document.getElementById('slGuestStatus').value,
+                attendanceStatus: newStatus,
                 isHost: document.getElementById('slGuestIsHost').checked,
+                attendedYears: santaLluciaView.normalizeYearsList(checkedYears, Number(sl.edition.year) || core.getChristmasYear()),
                 notes: (document.getElementById('slGuestNotes').value || '').trim(),
                 updatedAt: now
             });
@@ -2813,8 +3392,9 @@ export const santaLluciaView = {
         } else if (ctx.type === 'store') {
             const name = (document.getElementById('slStoreName')?.value || '').trim();
             if (!name) {
-                if (silentIfEmpty) { core.closeModal('slModal'); return; }
-                return alert("Escriu el nom del comerç.");
+                if (silentIfEmpty) { if (closeAfter) core.closeModal('slModal'); return false; }
+                alert("Escriu el nom del comerç.");
+                return false;
             }
             const existing = ctx.id ? sl.stores.find(x => x.id === ctx.id) : null;
             const obj = Object.assign({ id: ctx.id || santaLluciaView.uid('st') }, existing || {}, {
@@ -2829,8 +3409,9 @@ export const santaLluciaView = {
         } else if (ctx.type === 'item') {
             const name = (document.getElementById('slItemName')?.value || '').trim();
             if (!name) {
-                if (silentIfEmpty) { core.closeModal('slModal'); return; }
-                return alert("Escriu el nom del producte o ingredient.");
+                if (silentIfEmpty) { if (closeAfter) core.closeModal('slModal'); return false; }
+                alert("Escriu el nom del producte o ingredient.");
+                return false;
             }
             const existing = ctx.id ? sl.items.find(x => x.id === ctx.id) : null;
             const delegSel = document.getElementById('slItemDelegGuest')?.value || '';
@@ -2872,8 +3453,9 @@ export const santaLluciaView = {
         } else if (ctx.type === 'logistics') {
             const name = (document.getElementById('slLogName')?.value || '').trim();
             if (!name) {
-                if (silentIfEmpty) { core.closeModal('slModal'); return; }
-                return alert("Escriu el nom de l'element de parament.");
+                if (silentIfEmpty) { if (closeAfter) core.closeModal('slModal'); return false; }
+                alert("Escriu el nom de l'element de parament.");
+                return false;
             }
             const existing = ctx.id ? sl.logistics.find(x => x.id === ctx.id) : null;
             const manParsed = santaLluciaView.parseNum(document.getElementById('slLogManual')?.value);
@@ -2897,7 +3479,7 @@ export const santaLluciaView = {
             else sl.logistics.push(obj);
         } else if (ctx.type === 'loan') {
             const lg = sl.logistics.find(x => x.id === ctx.parentId);
-            if (!lg) return;
+            if (!lg) return false;
             const gSel = document.getElementById('slLoanGuest')?.value || '';
             const guestObj = (gSel && gSel !== '__EXTERNAL__') ? sl.guests.find(g => g.id === gSel) : null;
             const provText = guestObj
@@ -2905,8 +3487,9 @@ export const santaLluciaView = {
                 : (document.getElementById('slLoanProvider')?.value || '').trim();
 
             if (!provText) {
-                if (silentIfEmpty) { core.closeModal('slModal'); return; }
-                return alert("Indica qui deixa el material o a quin comerç es compra.");
+                if (silentIfEmpty) { if (closeAfter) core.closeModal('slModal'); return false; }
+                alert("Indica qui deixa el material o a quin comerç es compra.");
+                return false;
             }
 
             const sType = document.getElementById('slLoanType').value;
@@ -2931,12 +3514,14 @@ export const santaLluciaView = {
             const concept = (document.getElementById('slRecConcept')?.value || '').trim();
             const amt = santaLluciaView.parseNum(document.getElementById('slRecAmount')?.value);
             if (!concept && amt === null) {
-                if (silentIfEmpty) { core.closeModal('slModal'); return; }
-                return alert("Escriu el concepte i l'import del tiquet.");
+                if (silentIfEmpty) { if (closeAfter) core.closeModal('slModal'); return false; }
+                alert("Escriu el concepte i l'import del tiquet.");
+                return false;
             }
             if (amt === null || amt < 0) {
-                if (silentIfEmpty) { core.closeModal('slModal'); return; }
-                return alert("Introdueix un import vàlid en euros.");
+                if (silentIfEmpty) { if (closeAfter) core.closeModal('slModal'); return false; }
+                alert("Introdueix un import vàlid en euros.");
+                return false;
             }
             const storeId = document.getElementById('slRecStore')?.value || null;
             const storeName = storeId ? sl.stores.find(s => s.id === storeId)?.name : '';
@@ -2955,8 +3540,9 @@ export const santaLluciaView = {
         }
 
         core.saveLocal();
-        core.closeModal('slModal');
+        if (closeAfter) core.closeModal('slModal');
         core.renderAll();
+        return true;
     },
 
     deleteModalEntity: () => {
@@ -2997,6 +3583,516 @@ export const santaLluciaView = {
     },
 
     handleBackdrop: () => {
-        santaLluciaView.saveModal(true);
+        santaLluciaView.saveModal(true, true);
+    },
+
+    /* --- [8] EXPORTACIÓ NATIVA MULTIPESTANYA A GOOGLE SHEETS (.XLSX) I JSON --- */
+    triggerImportFile: () => {
+        document.getElementById('slImportFileInput')?.click();
+    },
+
+    exportModuleJson: () => {
+        const sl = santaLluciaView.getData();
+        const payload = JSON.stringify({ santaLlucia: sl }, null, 2);
+        const blob = new Blob([payload], { type: 'application/json' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `santallucia_${sl.edition.year || core.getChristmasYear()}.json`;
+        a.click();
+    },
+
+    handleImportFile: (e) => {
+        const file = e.target.files?.[0];
+        if (!file) return;
+        const reader = new FileReader();
+        reader.onload = (ev) => {
+            try {
+                const parsed = JSON.parse(ev.target.result);
+                const rawSl = parsed.santaLlucia ? parsed.santaLlucia : parsed;
+                if (!rawSl || typeof rawSl !== 'object' || (!Array.isArray(rawSl.guests) && !Array.isArray(rawSl.items) && !Array.isArray(rawSl.stores))) {
+                    alert("El fitxer seleccionat no té el format de dades de Santa Llúcia.");
+                    return;
+                }
+
+                if (santaLluciaView.hasContent()) {
+                    if (!confirm("Això carregarà les dades del fitxer JSON al mòdul de Santa Llúcia actual. Vols continuar?")) {
+                        return;
+                    }
+                }
+
+                const normalized = santaLluciaView.ensureData(rawSl);
+                const now = Date.now();
+                normalized.edition.updatedAt = now;
+
+                const importedIds = new Set();
+                ['guests', 'stores', 'items', 'logistics', 'receipts'].forEach(listKey => {
+                    normalized[listKey].forEach(obj => {
+                        obj.updatedAt = now;
+                        if (obj.id) importedIds.add(obj.id);
+                        if (listKey === 'logistics' && Array.isArray(obj.loans)) {
+                            obj.loans.forEach(ln => { if (ln.id) importedIds.add(ln.id); });
+                        }
+                    });
+                });
+
+                if (Array.isArray(core.data.deletedIds)) {
+                    core.data.deletedIds = core.data.deletedIds.filter(id => !importedIds.has(id));
+                }
+
+                core.data.santaLlucia = normalized;
+                core.saveLocal();
+                core.closeModal('slModal');
+                core.renderAll();
+            } catch (err) {
+                alert("Error llegint el fitxer JSON: " + err.message);
+            }
+        };
+        reader.readAsText(file);
+        e.target.value = '';
+    },
+
+    /* Generador OpenXML (.xlsx) 100% natiu (Zero-Build, sense llibreries externes) */
+    _xmlEsc: (val) => String(val ?? '')
+        .replace(/[\x00-\x08\x0B\x0C\x0E-\x1F]/g, '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&apos;'),
+
+    _colLetter: (idx0) => {
+        let n = idx0 + 1;
+        let s = '';
+        while (n > 0) {
+            const mod = (n - 1) % 26;
+            s = String.fromCharCode(65 + mod) + s;
+            n = Math.floor((n - 1) / 26);
+        }
+        return s;
+    },
+
+    _buildZipBytes: (files) => {
+        const enc = new TextEncoder();
+        const crcTable = new Uint32Array(256);
+        for (let n = 0; n < 256; n++) {
+            let c = n;
+            for (let k = 0; k < 8; k++) c = (c & 1) ? (0xEDB88320 ^ (c >>> 1)) : (c >>> 1);
+            crcTable[n] = c >>> 0;
+        }
+        const crc32 = (bytes) => {
+            let c = 0xFFFFFFFF;
+            for (let i = 0; i < bytes.length; i++) c = crcTable[(c ^ bytes[i]) & 0xFF] ^ (c >>> 8);
+            return (c ^ 0xFFFFFFFF) >>> 0;
+        };
+
+        const entries = files.map(f => {
+            const nameBytes = enc.encode(f.path);
+            const dataBytes = typeof f.content === 'string' ? enc.encode(f.content) : f.content;
+            return { nameBytes, dataBytes, crc: crc32(dataBytes), offset: 0 };
+        });
+
+        let localSize = 0;
+        let centralSize = 0;
+        entries.forEach(e => {
+            e.offset = localSize;
+            localSize += 30 + e.nameBytes.length + e.dataBytes.length;
+            centralSize += 46 + e.nameBytes.length;
+        });
+
+        const total = localSize + centralSize + 22;
+        const out = new Uint8Array(total);
+        const dv = new DataView(out.buffer);
+        let p = 0;
+
+        entries.forEach(e => {
+            dv.setUint32(p, 0x04034b50, true);
+            dv.setUint16(p + 4, 20, true);
+            dv.setUint16(p + 6, 0x0800, true); // UTF-8
+            dv.setUint16(p + 8, 0, true);      // Store
+            dv.setUint16(p + 10, 0, true);
+            dv.setUint16(p + 12, 0x21, true);
+            dv.setUint32(p + 14, e.crc, true);
+            dv.setUint32(p + 18, e.dataBytes.length, true);
+            dv.setUint32(p + 22, e.dataBytes.length, true);
+            dv.setUint16(p + 26, e.nameBytes.length, true);
+            dv.setUint16(p + 28, 0, true);
+            out.set(e.nameBytes, p + 30);
+            out.set(e.dataBytes, p + 30 + e.nameBytes.length);
+            p += 30 + e.nameBytes.length + e.dataBytes.length;
+        });
+
+        const centralStart = p;
+        entries.forEach(e => {
+            dv.setUint32(p, 0x02014b50, true);
+            dv.setUint16(p + 4, 20, true);
+            dv.setUint16(p + 6, 20, true);
+            dv.setUint16(p + 8, 0x0800, true);
+            dv.setUint16(p + 10, 0, true);
+            dv.setUint16(p + 12, 0, true);
+            dv.setUint16(p + 14, 0x21, true);
+            dv.setUint32(p + 16, e.crc, true);
+            dv.setUint32(p + 20, e.dataBytes.length, true);
+            dv.setUint32(p + 24, e.dataBytes.length, true);
+            dv.setUint16(p + 28, e.nameBytes.length, true);
+            dv.setUint16(p + 30, 0, true);
+            dv.setUint16(p + 32, 0, true);
+            dv.setUint16(p + 34, 0, true);
+            dv.setUint16(p + 36, 0, true);
+            dv.setUint32(p + 38, 0, true);
+            dv.setUint32(p + 42, e.offset, true);
+            out.set(e.nameBytes, p + 46);
+            p += 46 + e.nameBytes.length;
+        });
+
+        dv.setUint32(p, 0x06054b50, true);
+        dv.setUint16(p + 4, 0, true);
+        dv.setUint16(p + 6, 0, true);
+        dv.setUint16(p + 8, entries.length, true);
+        dv.setUint16(p + 10, entries.length, true);
+        dv.setUint32(p + 12, centralSize, true);
+        dv.setUint32(p + 16, centralStart, true);
+        dv.setUint16(p + 20, 0, true);
+
+        return out;
+    },
+
+    _buildSheetXml: (rows, colWidths = [], freezeTopRow = true) => {
+        // Estils: 0=Text, 1=Capçalera verda, 2=Secció grisa negreta, 3=Enter, 4=Decimal, 5=Moneda €, 6=Percentatge, 7=Total negreta, 8=Total moneda €
+        let colsXml = '';
+        if (colWidths.length > 0) {
+            colsXml = `<cols>${colWidths.map((w, i) => `<col min="${i + 1}" max="${i + 1}" width="${w}" customWidth="1"/>`).join('')}</cols>`;
+        }
+        const viewXml = freezeTopRow
+            ? `<sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>`
+            : `<sheetViews><sheetView workbookViewId="0"/></sheetViews>`;
+
+        let rowsXml = '';
+        rows.forEach((rowCells, rIdx) => {
+            if (!rowCells || rowCells.length === 0) return;
+            const rNum = rIdx + 1;
+            let cellsXml = '';
+            rowCells.forEach((cell, cIdx) => {
+                if (cell === null || cell === undefined || cell === '') return;
+                const ref = `${santaLluciaView._colLetter(cIdx)}${rNum}`;
+                const isObj = typeof cell === 'object' && cell !== null;
+                const val = isObj ? cell.v : cell;
+                if (val === null || val === undefined || val === '') return;
+
+                let styleIdx = isObj && cell.s !== undefined ? cell.s : 0;
+                if (typeof val === 'number' && Number.isFinite(val)) {
+                    if (!isObj || cell.s === undefined) {
+                        styleIdx = Number.isInteger(val) ? 3 : 4;
+                    }
+                    cellsXml += `<c r="${ref}" s="${styleIdx}"><v>${val}</v></c>`;
+                } else {
+                    cellsXml += `<c r="${ref}" s="${styleIdx}" t="inlineStr"><is><t xml:space="preserve">${santaLluciaView._xmlEsc(val)}</t></is></c>`;
+                }
+            });
+            rowsXml += `<row r="${rNum}">${cellsXml}</row>`;
+        });
+
+        return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +
+            `<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">${viewXml}${colsXml}<sheetData>${rowsXml}</sheetData></worksheet>`;
+    },
+
+    exportSpreadsheetXlsx: () => {
+        const sl = santaLluciaView.getData();
+        const counters = santaLluciaView.computeGuestCounters(sl);
+        const fin = santaLluciaView.computeFinancials(sl, counters);
+        const currentYear = Number(sl.edition.year) || core.getChristmasYear();
+        const pastYears = santaLluciaView.normalizeYearsList(sl.edition.pastYears, currentYear);
+        const allYears = [...pastYears, currentYear];
+        const storeMap = new Map((sl.stores || []).map(s => [s.id, s]));
+
+        const hdr = (txt) => ({ v: txt, s: 1 });
+        const sec = (txt) => ({ v: txt, s: 2 });
+        const eur = (n) => (n !== null && n !== undefined && Number.isFinite(Number(n))) ? { v: Number(Number(n).toFixed(2)), s: 5 } : '';
+        const pct = (n) => (n !== null && n !== undefined && Number.isFinite(Number(n))) ? { v: Number(n.toFixed(4)), s: 6 } : '';
+        const boldTxt = (txt) => ({ v: txt, s: 7 });
+        const boldInt = (n) => ({ v: n, s: 7 });
+        const boldEur = (n) => ({ v: Number((n || 0).toFixed(2)), s: 8 });
+
+        // 1. Pestanya Assistents i Històric
+        const guestsHeader = [
+            hdr('Nom'), hdr('Perfil'), hdr('Estat Actual'), hdr('Amfitrió'),
+            hdr('Notes / Al·lèrgies'), hdr('Total Edicions'), hdr('Millor Ratxa'),
+            ...allYears.map(y => hdr(String(y)))
+        ];
+        const guestsRows = [guestsHeader];
+        const sortedGuests = santaLluciaView.getSortedGuestsBase(sl);
+
+        sortedGuests.forEach(g => {
+            const st = santaLluciaView.computeGuestHistoryStats(g, sl, true);
+            const profLbl = PROFILE_META[g.profileType]?.label || g.profileType;
+            const attLbl = ATTENDANCE_META[g.attendanceStatus]?.label || g.attendanceStatus;
+            guestsRows.push([
+                g.name,
+                profLbl,
+                attLbl,
+                g.isHost ? 'Sí' : 'No',
+                g.notes || '',
+                st.totalEditions,
+                st.maxStreak,
+                ...allYears.map(y => st.attendedSetAll.has(y) ? 1 : '')
+            ]);
+        });
+
+        if (sortedGuests.length > 0) {
+            const totalsByYear = allYears.map(y => {
+                let cnt = 0;
+                sortedGuests.forEach(g => {
+                    const st = santaLluciaView.computeGuestHistoryStats(g, sl, true);
+                    if (st.attendedSetAll.has(y)) cnt++;
+                });
+                return boldInt(cnt);
+            });
+            guestsRows.push([
+                boldTxt('TOTAL ASSISTENTS REGISTRATS'), '', '', '', '', '', '',
+                ...totalsByYear
+            ]);
+        }
+        const guestsWidths = [22, 11, 22, 10, 28, 14, 13, ...allYears.map(() => 7)];
+
+        // 2. Pestanya Menjar i Compres
+        const shopHeader = [
+            hdr('Botiga / Origen'), hdr('Tipus Compra'), hdr('Categoria'), hdr('Producte'),
+            hdr('Estat'), hdr('Regla Escalat'), hdr('Quantitat Planificada'), hdr('Unitat'),
+            hdr('Quantitat Suggerida'), hdr('Preu Estimat (€)'), hdr('Preu Real (€)'),
+            hdr('Delegat a'), hdr('Notes Encàrrec / Recollida'), hdr('Balanç Enguany'), hdr('Referència Històrica')
+        ];
+        const shopRows = [shopHeader];
+        const orderedItems = (sl.items || []).slice().sort((a, b) => {
+            const sA = storeMap.get(a.storeId)?.name || 'zzz';
+            const sB = storeMap.get(b.storeId)?.name || 'zzz';
+            if (sA !== sB) return sA.localeCompare(sB, 'ca');
+            return (a.name || '').localeCompare(b.name || '', 'ca');
+        });
+
+        orderedItems.forEach(it => {
+            const st = storeMap.get(it.storeId);
+            const m = santaLluciaView.computeItemMetrics(it, sl, counters);
+            const procLbl = st ? (STORE_PROCUREMENT_META[st.procurementType]?.short || st.procurementType) : '';
+            const catLbl = ITEM_CATEGORY_META[it.category]?.label || it.category;
+            const stLbl = ITEM_STATUS_META[it.status]?.label || it.status;
+            const qtyVal = m.effectiveQtyNumeric !== null ? Number(m.effectiveQtyNumeric) : (m.effectiveQtyLabel || '');
+
+            shopRows.push([
+                st?.name || 'Sense comerç',
+                procLbl,
+                catLbl,
+                it.name,
+                stLbl,
+                SCALING_RULE_META[it.scalingRule] || it.scalingRule,
+                qtyVal,
+                m.unit || '',
+                m.suggestedQtyNumeric !== null ? Number(m.suggestedQtyNumeric) : '',
+                eur(m.effectiveEstimatedPrice),
+                eur(m.actualPriceVal),
+                m.delegatedLabel || '',
+                it.orderPickupNotes || '',
+                it.postEventBalanceNotes || '',
+                m.histSummaryText || ''
+            ]);
+        });
+        const shopWidths = [20, 14, 18, 28, 16, 24, 18, 16, 16, 15, 14, 16, 28, 26, 36];
+
+        // 3. Pestanya Logística i Parament
+        const logHeader = [
+            hdr('Element'), hdr('Regla Càlcul'), hdr('Necessaris'), hdr('Tenim a Casa'),
+            hdr('Verificat'), hdr('Falten (Brut)'), hdr('Cobert Préstecs'), hdr('Pendent Net'),
+            hdr('Estat'), hdr('Detall Inventari Casa'), hdr('Préstecs / Compres'), hdr('Notes')
+        ];
+        const logRows = [logHeader];
+        (sl.logistics || []).forEach(lg => {
+            const m = santaLluciaView.computeLogisticsMetrics(lg, sl, counters);
+            const loansSummary = (lg.loans || []).filter(ln => ln.loanStatus !== 'CANCELLED').map(ln => {
+                const stL = LOAN_STATUS_META[ln.loanStatus]?.label || ln.loanStatus;
+                return `${ln.providerPerson}: ${ln.qty} (${stL})`;
+            }).join(' | ');
+
+            logRows.push([
+                lg.name,
+                LOGISTICS_RULE_META[lg.calcRule] || lg.calcRule,
+                m.effectiveNeeded,
+                m.ownedQty,
+                lg.isOwnedVerified ? 'Sí' : 'Falta comptar',
+                m.missingQty,
+                m.coveredByLoans,
+                m.netMissing,
+                m.statusPlain,
+                lg.ownedDetails || '',
+                loansSummary,
+                lg.notes || ''
+            ]);
+        });
+        const logWidths = [22, 26, 12, 13, 14, 13, 15, 13, 16, 28, 32, 28];
+
+        // 4. Pestanya Despeses i Escandall
+        const expRows = [
+            [hdr('Indicador / Concepte'), hdr('Detall / Mode'), hdr('Import Real (€)'), hdr('% sobre Total'), hdr('Previst / Notes')],
+            [sec('RESUM EXECUTIU EDICIÓ ' + currentYear), sl.edition.eventDate || '', '', '', sl.edition.generalNotes || ''],
+            ['Comensals a taula (Adults + Nens)', `${counters.confirmedAdults} adults + ${counters.confirmedChildren} nens`, counters.totalDiners, '', counters.confirmedBabies > 0 ? `+${counters.confirmedBabies} bebès` : ''],
+            ['Cost Total Real', 'Regla anti-duplicació aplicada', boldEur(fin.totalRealCost), pct(fin.totalRealCost > 0 ? 1 : 0), ''],
+            ['Cost Previst Pendent', 'Ítems pendents / encarregats', eur(fin.totalPlannedCost), '', ''],
+            ['Cost Total Estimat (Real + Previst)', '', boldEur(fin.totalEstimatedCost), '', ''],
+            ['Cost Real per Adult Confirmat', `${counters.confirmedAdults} adults`, eur(fin.realCostPerAdult), '', fin.estimatedCostPerAdult !== null ? `Estimat/adult: ${core.formatMoney(fin.estimatedCostPerAdult)}` : ''],
+            ['Cost Net Assumit pels Amfitrions', fin.isSplitEnabled ? 'Repartiment activat' : '100% assumit pels amfitrions', boldEur(fin.netCostForHosts), '', ''],
+            [],
+            [sec('ESCANDALL PER BOTIGA / PROVEÏDOR'), sec('Mode Càlcul'), sec('Real (€)'), sec('%'), sec('Previst (€)')]
+        ];
+
+        fin.byStore.filter(s => s.realCost > 0 || s.plannedCost > 0).forEach(s => {
+            expRows.push([
+                s.storeName,
+                s.mode === 'STORE_RECEIPT' ? `Tiquet global (${s.receiptCount})` : 'Suma d’ítems',
+                eur(s.realCost),
+                fin.totalRealCost > 0 ? pct(s.realCost / fin.totalRealCost) : '',
+                s.plannedCost > 0 ? eur(s.plannedCost) : ''
+            ]);
+        });
+        if (fin.logisticsRealCost > 0) {
+            expRows.push(['Compres de Logística / Parament', 'Directe', eur(fin.logisticsRealCost), fin.totalRealCost > 0 ? pct(fin.logisticsRealCost / fin.totalRealCost) : '', '']);
+        }
+        if (fin.otherUnlinkedCost > 0) {
+            expRows.push(['Altres despeses directes', 'Directe', eur(fin.otherUnlinkedCost), fin.totalRealCost > 0 ? pct(fin.otherUnlinkedCost / fin.totalRealCost) : '', '']);
+        }
+
+        expRows.push([]);
+        expRows.push([sec('ESCANDALL PER CATEGORIA'), '', sec('Real (€)'), sec('%'), '']);
+        Object.entries(fin.byCategory)
+            .filter(([, amt]) => Math.abs(amt) > 0.005)
+            .sort((a, b) => b[1] - a[1])
+            .forEach(([catKey, amt]) => {
+                const lbl = ITEM_CATEGORY_META[catKey]?.label || catKey;
+                expRows.push([lbl, '', eur(amt), fin.totalRealCost > 0 ? pct(amt / fin.totalRealCost) : '', '']);
+            });
+
+        expRows.push([]);
+        expRows.push([sec('TIQUETS GLOBALS I COMPRES DIRECTES'), sec('Botiga / Origen'), sec('Import (€)'), sec('Data'), sec('Categoria')]);
+        (sl.receipts || []).forEach(r => {
+            const stName = r.storeId ? (storeMap.get(r.storeId)?.name || '') : 'Despesa directa';
+            const catLbl = r.category ? (ITEM_CATEGORY_META[r.category]?.label || r.category) : 'Automàtica';
+            expRows.push([r.concept || 'Tiquet', stName, eur(santaLluciaView.parseNum(r.amount) || 0), r.expenseDate || '', catLbl]);
+        });
+        fin.logisticsPurchases.forEach(lp => {
+            expRows.push([`Compra parament: ${lp.name}`, lp.providerPerson || '', eur(lp.amount), '', 'Menatge i Decoració']);
+        });
+
+        if (fin.isSplitEnabled) {
+            expRows.push([]);
+            expRows.push([sec('REPARTIMENT AMB CONVIDATS'), sec('Estat'), sec('Import Cobrat (€)'), sec('Quota Efectiva (€)'), '']);
+            fin.eligibleAdults.forEach(g => {
+                const isExempt = Boolean(g.isExemptFromSplit);
+                const isPaid = g.paymentStatus === 'PAID';
+                const paidVal = santaLluciaView.parseNum(g.paidAmount);
+                const collected = (!isExempt && isPaid) ? (paidVal !== null ? paidVal : (fin.effectiveQuota || 0)) : 0;
+                expRows.push([
+                    g.name,
+                    isExempt ? 'Exempt' : (isPaid ? 'Pagat' : 'Pendent'),
+                    eur(collected),
+                    isExempt ? '' : eur(fin.effectiveQuota),
+                    ''
+                ]);
+            });
+        }
+        const expWidths = [34, 24, 16, 14, 28];
+
+        const stylesXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <numFmts count="2">
+    <numFmt numFmtId="164" formatCode="#,##0.00 &quot;€&quot;"/>
+    <numFmt numFmtId="165" formatCode="0.0%"/>
+  </numFmts>
+  <fonts count="3">
+    <font><sz val="10"/><color rgb="FF222222"/><name val="Calibri"/></font>
+    <font><b/><sz val="10"/><color rgb="FFFFFFFF"/><name val="Calibri"/></font>
+    <font><b/><sz val="10"/><color rgb="FF165B33"/><name val="Calibri"/></font>
+  </fonts>
+  <fills count="4">
+    <fill><patternFill patternType="none"/></fill>
+    <fill><patternFill patternType="gray125"/></fill>
+    <fill><patternFill patternType="solid"><fgColor rgb="FF165B33"/></patternFill></fill>
+    <fill><patternFill patternType="solid"><fgColor rgb="FFF2EEE6"/></patternFill></fill>
+  </fills>
+  <borders count="2">
+    <border><left/><right/><top/><bottom/><diagonal/></border>
+    <border>
+      <left style="thin"><color rgb="FFE2DACB"/></left>
+      <right style="thin"><color rgb="FFE2DACB"/></right>
+      <top style="thin"><color rgb="FFE2DACB"/></top>
+      <bottom style="thin"><color rgb="FFE2DACB"/></bottom>
+      <diagonal/>
+    </border>
+  </borders>
+  <cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
+  <cellXfs count="9">
+    <xf numFmtId="0" fontId="0" fillId="0" borderId="1" xfId="0" applyBorder="1"/>
+    <xf numFmtId="0" fontId="1" fillId="2" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1"/>
+    <xf numFmtId="0" fontId="2" fillId="3" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1"/>
+    <xf numFmtId="1" fontId="0" fillId="0" borderId="1" xfId="0" applyNumberFormat="1" applyBorder="1"/>
+    <xf numFmtId="2" fontId="0" fillId="0" borderId="1" xfId="0" applyNumberFormat="1" applyBorder="1"/>
+    <xf numFmtId="164" fontId="0" fillId="0" borderId="1" xfId="0" applyNumberFormat="1" applyBorder="1"/>
+    <xf numFmtId="165" fontId="0" fillId="0" borderId="1" xfId="0" applyNumberFormat="1" applyBorder="1"/>
+    <xf numFmtId="0" fontId="2" fillId="3" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1"/>
+    <xf numFmtId="164" fontId="2" fillId="3" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1"/>
+  </cellXfs>
+  <cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>
+</styleSheet>`;
+
+        const contentTypesXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+  <Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>
+  <Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>
+  <Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
+  <Override PartName="/xl/worksheets/sheet2.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
+  <Override PartName="/xl/worksheets/sheet3.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
+  <Override PartName="/xl/worksheets/sheet4.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
+</Types>`;
+
+        const relsXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>
+</Relationships>`;
+
+        const workbookXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <sheets>
+    <sheet name="Assistents i Historic" sheetId="1" r:id="rId1"/>
+    <sheet name="Menjar i Compres" sheetId="2" r:id="rId2"/>
+    <sheet name="Logistica i Parament" sheetId="3" r:id="rId3"/>
+    <sheet name="Despeses i Escandall" sheetId="4" r:id="rId4"/>
+  </sheets>
+</workbook>`;
+
+        const workbookRelsXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
+  <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet2.xml"/>
+  <Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet3.xml"/>
+  <Relationship Id="rId4" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet4.xml"/>
+  <Relationship Id="rId5" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
+</Relationships>`;
+
+        const zipBytes = santaLluciaView._buildZipBytes([
+            { path: '[Content_Types].xml', content: contentTypesXml },
+            { path: '_rels/.rels', content: relsXml },
+            { path: 'xl/workbook.xml', content: workbookXml },
+            { path: 'xl/_rels/workbook.xml.rels', content: workbookRelsXml },
+            { path: 'xl/styles.xml', content: stylesXml },
+            { path: 'xl/worksheets/sheet1.xml', content: santaLluciaView._buildSheetXml(guestsRows, guestsWidths, true) },
+            { path: 'xl/worksheets/sheet2.xml', content: santaLluciaView._buildSheetXml(shopRows, shopWidths, true) },
+            { path: 'xl/worksheets/sheet3.xml', content: santaLluciaView._buildSheetXml(logRows, logWidths, true) },
+            { path: 'xl/worksheets/sheet4.xml', content: santaLluciaView._buildSheetXml(expRows, expWidths, true) }
+        ]);
+
+        const blob = new Blob([zipBytes], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `Santa_Llucia_${currentYear}.xlsx`;
+        a.click();
     }
 };
