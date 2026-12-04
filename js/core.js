@@ -367,6 +367,18 @@ export const core = {
             }
         }
 
+        const showDeliveryTrackLink = !d.isOthersSecret
+            && Boolean(d.trackingUrl && d.trackingUrl.trim())
+            && ['Idea', 'Decidit', 'Comprat/Delivery'].includes(g.state);
+
+        const deliveryTrackHref = showDeliveryTrackLink
+            ? (/^https?:\/\//i.test(d.trackingUrl.trim()) ? d.trackingUrl.trim() : `https://${d.trackingUrl.trim()}`)
+            : '';
+
+        const deliveryTrackLinkHtml = showDeliveryTrackLink
+            ? `<a href="${core.escapeHtml(deliveryTrackHref)}" target="_blank" rel="noopener noreferrer" draggable="false" onclick="event.stopPropagation();" class="card-tracking-link" title="Obrir seguiment d'enviament">🚚↗</a>`
+            : '';
+
         const trackingIconHtml = (!d.isOthersSecret && d.tracking)
             ? `<span class="card-tracking-icon" title="Tracking actiu">🎯</span>`
             : '';
@@ -375,8 +387,8 @@ export const core = {
             ? ''
             : `<span class="badge ${stateKey}">${core.escapeHtml(g.state)}</span>`;
 
-        const headerRightHtml = (trackingIconHtml || stateBadgeHtml)
-            ? `<div class="card-header-right">${trackingIconHtml}${stateBadgeHtml}</div>`
+        const headerRightHtml = (deliveryTrackLinkHtml || trackingIconHtml || stateBadgeHtml)
+            ? `<div class="card-header-right">${deliveryTrackLinkHtml}${trackingIconHtml}${stateBadgeHtml}</div>`
             : '';
 
         const subtitleHtml = subtitleParts.length > 0
@@ -2736,6 +2748,8 @@ switchMainView: (view) => {
             document.getElementById('gPriceType').value = 'definitive';
             document.getElementById('gDeliveryDate').value = '';
             document.getElementById('gUrl').value = '';
+            const trackUrlEl = document.getElementById('gTrackingUrl');
+            if (trackUrlEl) trackUrlEl.value = '';
             document.getElementById('gComments').value = '';
             document.getElementById('gSecret').checked = false;
             fromChecks.forEach(c => { if (cfg.parents.includes(c.value)) c.checked = true; });
@@ -2774,6 +2788,7 @@ switchMainView: (view) => {
             const rawTitle = (g.isSecret && itemType === 'gift') ? core.decrypt(g.title, core.pin) : g.title;
             const rawPrice = (g.isSecret && itemType === 'gift') ? core.decrypt(g.price, core.pin) : g.price;
             const rawUrl = (g.isSecret && itemType === 'gift') ? core.decrypt(g.url, core.pin) : g.url;
+            const rawTrackingUrl = (g.isSecret && itemType === 'gift') ? core.decrypt(g.trackingUrl || '', core.pin) : (g.trackingUrl || '');
             const rawComments = (g.isSecret && itemType === 'gift') ? core.decrypt(g.comments || '', core.pin) : (g.comments || '');
 
             document.getElementById('gTitle').value = rawTitle || '';
@@ -2781,6 +2796,8 @@ switchMainView: (view) => {
                 ? String(rawPrice).replace('.', ',')
                 : '';
             document.getElementById('gUrl').value = rawUrl || '';
+            const trackUrlEl = document.getElementById('gTrackingUrl');
+            if (trackUrlEl) trackUrlEl.value = rawTrackingUrl || '';
             document.getElementById('gComments').value = rawComments || '';
         }
 
@@ -2826,12 +2843,14 @@ switchMainView: (view) => {
         let price = (!Number.isNaN(parsedPrice) && parsedPrice > 0) ? String(Number(parsedPrice.toFixed(2))) : '';
         const isApprox = document.getElementById('gPriceType').value === 'approx';
         let url = document.getElementById('gUrl').value.trim();
+        let trackingUrl = (document.getElementById('gTrackingUrl')?.value || '').trim();
         let comments = document.getElementById('gComments').value;
 
         if (isSecret && core.currentUser && itemType === 'gift') {
             title = core.crypt(title, core.pin);
             price = core.crypt(price, core.pin);
             url = core.crypt(url, core.pin);
+            trackingUrl = core.crypt(trackingUrl, core.pin);
             comments = core.crypt(comments, core.pin);
         }
 
@@ -2846,6 +2865,7 @@ switchMainView: (view) => {
             isApprox,
             deliveryDate,
             url,
+            trackingUrl,
             comments,
             isSecret,
             paidByUs,
@@ -2909,6 +2929,7 @@ switchMainView: (view) => {
         const parsedPrice = core.parseMoneyInput(rawPriceStr);
         const priceVal = Number.isNaN(parsedPrice) ? 0 : parsedPrice;
         const shopUrl = isOthersSecret ? null : (g.isSecret ? core.decrypt(g.url, core.pin) : g.url);
+        const trackingUrl = isOthersSecret ? '' : ((g.isSecret && !isExpense) ? core.decrypt(g.trackingUrl || '', core.pin) : (g.trackingUrl || ''));
         const commentsDisplay = isOthersSecret ? '' : (g.isSecret ? core.decrypt(g.comments || '', core.pin) : (g.comments || ''));
 
         const recips = g.recipients || (g.recipient ? [g.recipient] : []);
@@ -2928,6 +2949,7 @@ switchMainView: (view) => {
             titleDisplay,
             priceVal,
             shopUrl,
+            trackingUrl,
             commentsDisplay,
             recips,
             froms,
